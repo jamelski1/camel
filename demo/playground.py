@@ -236,6 +236,17 @@ class Playground:
         task = (task or "").strip()
         if not task:
             raise ValueError("Type a task first, for example 'plan a weekend trip to Montreal'.")
+        # Enhancement 3, enforced at start (Phase 2 grader feedback): the
+        # preflight check runs here, not only from its setup-screen button,
+        # so a configuration problem (no model name, a missing API key) stops
+        # the run before it begins instead of surfacing mid-run. A prebuilt
+        # model passed by a caller is already resolved, so it skips the gate.
+        if model is None and run_preflight is not None:
+            result = run_preflight(PLATFORMS, platform, model_name, stub)
+            if not result.ok:
+                problems = "; ".join(
+                    f"{c.name}: {c.detail}" for c in result.checks if not c.ok)
+                raise ValueError(f"Model setup check failed. {problems}")
         if model is not None:
             self.model, self.mode = model, mode or str(getattr(model, "model_type", "custom model"))
         else:
@@ -453,7 +464,7 @@ class Playground:
                 specified_task=self.specified_task,
                 assistant_role=self.assistant_role, user_role=self.user_role,
                 platform=self.platform_name, model_name=self.model_label,
-                mode=self.mode, concise=self.concise)
+                mode=self.mode, concise=self.concise, max_turns=self.max_turns)
         finally:
             store.close()
 
@@ -508,9 +519,9 @@ class Playground:
     @classmethod
     def reopen(cls, session_id: int, db_path: str) -> "Playground":
         """Rebuild a Playground from a saved session (Enhancement 1): the task,
-        roles, transcript, guidance, model configuration, turn count, and
-        completion status come back from the store, and the agents' memories
-        are rebuilt from the transcript so the run can continue."""
+        roles, transcript, guidance, model configuration, turn count, turn
+        limit, and completion status come back from the store, and the agents'
+        memories are rebuilt from the transcript so the run can continue."""
         if SessionStore is None:
             raise ValueError("Session storage is unavailable.")
         store = SessionStore(db_path)
@@ -547,6 +558,10 @@ class Playground:
         )
         pg.narrator = ChatAgent(system_message=NARRATOR_SYSTEM, model=pg.model)
         pg.turn = data["turn"]
+        # The session's own turn limit, saved at start (Phase 2 grader
+        # feedback: reopening used to fall back to the default 12 and lose a
+        # custom limit). Rows saved before the column existed read as 12.
+        pg.max_turns = max(1, int(data.get("max_turns") or 12))
         pg.done = data["status"] == "done"
         pg.terminated = ""
         pg.transcript = list(data["messages"])

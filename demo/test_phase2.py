@@ -147,7 +147,7 @@ from playground import Playground  # noqa: E402
 db = Path(tempfile.mkdtemp()) / "sessions.db"
 pg = Playground(db_path=str(db))
 pg.start("Write a small trading bot in Python", "Python Programmer", "Stock Trader",
-         None, None, True, True, max_turns=12)
+         None, None, True, True, max_turns=9)
 check("session saved at start", pg.session_id is not None, f"id {pg.session_id}")
 pg.run_turns(2)
 pg.guide("Focus on risk checks next")
@@ -157,6 +157,7 @@ snapshot = {
     "assistant_role": pg.assistant_role, "user_role": pg.user_role,
     "platform": pg.platform_name, "model_name": pg.model_label,
     "mode": pg.mode, "concise": pg.concise, "turn": pg.turn,
+    "max_turns": pg.max_turns,
     "status": "in_progress",
 }
 transcript_before = list(pg.transcript)
@@ -176,6 +177,7 @@ restored = {
     "assistant_role": pg2.assistant_role, "user_role": pg2.user_role,
     "platform": pg2.platform_name, "model_name": pg2.model_label,
     "mode": pg2.mode, "concise": pg2.concise, "turn": pg2.turn,
+    "max_turns": pg2.max_turns,
     "status": "done" if pg2.done else "in_progress",
 }
 matched = sum(1 for f in RESTORED_FIELDS if restored[f] == snapshot[f])

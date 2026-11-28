@@ -11,7 +11,7 @@ note (GUIDANCE).
 The Playground writes through to this store as a session runs, so what is on
 disk is always the current session, and any saved session can be reopened after
 a restart with its task, roles, transcript, guidance, model configuration, turn
-count, and completion status intact.
+count, turn limit, and completion status intact.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     mode           TEXT NOT NULL DEFAULT '',
     concise        INTEGER NOT NULL DEFAULT 1,
     turn           INTEGER NOT NULL DEFAULT 0,
+    max_turns      INTEGER NOT NULL DEFAULT 12,
     status         TEXT NOT NULL DEFAULT 'in_progress'
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS guidance (
 # for this enhancement counts how many of these come back exactly.
 RESTORED_FIELDS = (
     "task_original", "specified_task", "assistant_role", "user_role",
-    "platform", "model_name", "mode", "concise", "turn", "status",
+    "platform", "model_name", "mode", "concise", "turn", "max_turns", "status",
 )
 
 
@@ -74,6 +75,13 @@ class SessionStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
+        # Migration for databases created before the turn limit was saved
+        # with the session: add the column, existing rows keep the default.
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(sessions)")}
+        if "max_turns" not in cols:
+            self.db.execute(
+                "ALTER TABLE sessions ADD COLUMN max_turns"
+                " INTEGER NOT NULL DEFAULT 12")
         self.db.commit()
 
     def close(self) -> None:
@@ -82,14 +90,15 @@ class SessionStore:
     # ----- writing -----------------------------------------------------------
     def create_session(self, *, task_original: str, specified_task: str,
                        assistant_role: str, user_role: str, platform: str,
-                       model_name: str, mode: str, concise: bool) -> int:
+                       model_name: str, mode: str, concise: bool,
+                       max_turns: int = 12) -> int:
         now = _now()
         cur = self.db.execute(
             "INSERT INTO sessions (created_at, updated_at, task_original,"
             " specified_task, assistant_role, user_role, platform, model_name,"
-            " mode, concise) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " mode, concise, max_turns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (now, now, task_original, specified_task, assistant_role, user_role,
-             platform, model_name, mode, 1 if concise else 0),
+             platform, model_name, mode, 1 if concise else 0, int(max_turns)),
         )
         self.db.commit()
         return int(cur.lastrowid)
