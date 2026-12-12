@@ -84,12 +84,18 @@ class ProgressMonitor:
         self._task_keywords = keywords(self.task_text)
 
     # ----- one call per completed turn --------------------------------------
-    def observe(self, turn: int, entries: list, assistant_role: str,
-                user_role: str) -> list:
-        """Check the newest turn's agent messages; return any new flags."""
+    def observe(self, turn: int, entries: list, assistant_role: str = "",
+                user_role: str = "", speakers=None) -> list:
+        """Check the newest turn's agent messages; return any new flags.
+
+        Phase 3: a team can have any number of agents. `speakers` names every
+        agent whose messages count; without it the two role names are used,
+        as in Phase 2. `user_role` is the agent who declares the task done
+        (the team's lead), the one watched for completion language."""
         new_flags: list[ProgressFlag] = []
+        agents = set(speakers) if speakers is not None else {assistant_role, user_role}
         agent_entries = [
-            (who, text) for who, text in entries if who in (assistant_role, user_role)
+            (who, text) for who, text in entries if who in agents
         ]
         for who, text in agent_entries:
             toks = tokens(text)

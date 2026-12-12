@@ -1,11 +1,24 @@
-# SENG 691 – Group 3 – CAMEL Multi-Agent Framework (Phases 1 and 2)
+# SENG 691 – Group 3 – CAMEL Multi-Agent Framework (Phases 1 to 3)
 
-Phase 2 (due **Sunday, Nov 15, 2026, 11:59 PM EST**) implements the three
+Phase 3 (due **Sunday, Dec 13, 2026, 11:59 PM EST**) adds two features to the
+Phase 2 Playground:
+
+1. **Visual multi-agent workflow and team configuration**, including the
+   orchestrator that proposes specialists for a task.
+2. **Session evaluation and model comparison dashboard**, including the
+   correctness screen.
+
+The `main` branch holds the Phase 3 build. **Phase 3 quick start** below has
+the exact setup, run and test commands; the two feature sections after it
+describe what was built and its limits.
+
+Phase 2 (submitted Sunday, Nov 15, 2026) implemented the three
 enhancements the Phase 1 future plan proposed: persistent sessions, progress
 monitoring with run controls, and model configuration with preflight checks
-and automatic retry. See **Phase 2 enhancements** below for what was built,
-how it is verified, and how to run the tests and benchmarks. The hosted
-Playground and the `main` branch of this repository now run the Phase 2 build.
+and automatic retry. See **Phase 2 enhancements** below for what was built
+and how it was verified. Statements in the Phase 2 and Phase 1 sections
+describe those phases as submitted and are labelled where Phase 3 changed
+something.
 
 Phase 1 (submitted Tuesday, Oct 27, 2026) built and deployed the CAMEL agent
 framework in a working environment, with a reproducible demo of its main
@@ -17,6 +30,118 @@ This repository contains **our setup, demo scripts and notes**. The upstream
 CAMEL source is included as a git submodule pinned to an exact commit, so the
 team can read the framework code for the report without us copying 2,000+
 upstream files into our own history.
+
+## Phase 3 quick start
+
+Everything in this section runs offline on CAMEL's stub model. No API key is
+needed and nothing is charged.
+
+### 1. Set up
+
+Requires `git` and [`uv`](https://docs.astral.sh/uv/) on PATH. `uv` downloads
+Python 3.10 itself.
+
+```bash
+git clone https://github.com/jamelski1/camel.git
+cd camel
+./setup.sh                  # Linux / macOS
+```
+
+```powershell
+git clone https://github.com/jamelski1/camel.git
+cd camel
+.\setup.ps1                 # Windows PowerShell
+```
+
+The script runs five commands: fetch the pinned CAMEL submodule
+(`git submodule update --init --depth 1 camel`), install Python 3.10, create
+`.venv`, install CAMEL from the submodule in editable mode, and install
+Gradio 6.30.0. Without `uv`, use Python 3.10 or 3.11 and
+`pip install -r requirements.txt` in a virtual environment (CAMEL then comes
+from PyPI at the same version, and the submodule is not needed).
+
+The commands below use `.venv/bin/python`. On Windows use
+`.venv\Scripts\python.exe` instead.
+
+### 2. Run the app in stub mode
+
+```bash
+.venv/bin/python demo/check_env.py             # prints Python, CAMEL 0.2.91a7, and whether a key is set
+.venv/bin/python demo/playground.py --stub     # opens http://127.0.0.1:7860
+```
+
+`--stub` makes every agent default to CAMEL's offline stub model, which
+replies with canned text. It exercises the whole app (team panel, workflow
+diagram, orchestrator, saved sessions, Evaluation tab, correctness screen)
+without a network call. It is a plumbing test, not a demonstration of model
+quality. Add `--no-browser` to stop the app opening a browser tab, and
+`--port N` to use another port.
+
+### 3. Run the offline tests
+
+```bash
+.venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 24 checks
+.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 117 checks
+.venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 58 checks
+.venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 77 checks
+.venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 127 checks
+.venv/bin/python demo/test_activity.py       # activity indicator: 51 checks
+.venv/bin/python demo/benchmark_phase2.py    # Phase 2 benchmarks (prints tables, ends with DONE)
+```
+
+Each suite is a plain Python script: it prints one `[PASS]` or `[FAIL]` line
+per check, ends with `RESULT: all checks passed`, and exits 0 only when every
+check passed. The counts are the `[PASS]` lines of the Phase 3 build (454 in
+all, 0 failed, on 2026-12-12). The suites use temporary databases and never
+touch `data/sessions.db`. `test_phase2.py` had 19 checks when Phase 2 was
+submitted; Phase 3 added five for pause and resume on a live run.
+
+### 4. Environment variables
+
+None is needed for stub mode or the tests. For a real model, copy
+`.env.example` to `.env` and fill in your own values; `.env` is ignored by
+git and must never be committed.
+
+| Variable | Used for |
+|---|---|
+| `MODEL_PLATFORM` | provider the app and demo default to (`openai` when unset; the hosted app sets `openrouter`) |
+| `MODEL_NAME` | model on that provider (each provider has a default) |
+| `OPENAI_API_KEY` | key for OpenAI models |
+| `OPENROUTER_API_KEY` | key for OpenRouter models, free and paid |
+| `GROQ_API_KEY`, `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `ANTHROPIC_API_KEY` | other providers, demo script and notebook only |
+| `PLAYGROUND_DB` | path of the saved-session database (default `data/sessions.db`) |
+| `PLAYGROUND_USER`, `PLAYGROUND_PASSWORD` | login for a hosted copy; no login is asked when the password is unset |
+| `PORT` | set by the host; the app then listens on `0.0.0.0:$PORT` |
+
+### 5. Dependencies
+
+| Component | Version | Source |
+|---|---|---|
+| Python | 3.10 (3.10.19 on Windows, 3.10.20 on Linux; the hosted copy uses 3.11.9) | installed by `uv` |
+| CAMEL (`camel-ai`) | 0.2.91a7 | `camel/` submodule at upstream commit `797296a`, editable install |
+| Gradio | 6.30.0 | PyPI |
+| python-dotenv | 1.2.4 | installed with CAMEL |
+| openai SDK | 2.54.0 | installed with CAMEL |
+| SQLite | Python standard library `sqlite3` | no install |
+| notebook | 7.6.3 | optional, only for the two notebooks |
+
+`requirements.txt` and `requirements-render.txt` pin the same CAMEL and
+Gradio versions for a plain `pip` install and for the hosted copy.
+
+### 6. Phase 3 limitations
+
+- The stub model returns canned text, so stub runs fail the correctness
+  checks and say nothing about model quality.
+- The dashboard's numbers describe what a session did. They are not a
+  quality score, and tokens, cost and response time are not saved.
+- Correctness checks are written by a model, so a wrong expected value can
+  fail a correct answer. Comparison runs write no correctness checks.
+- Paid models are used only when a user picks one and supplies a key with
+  credit. The offline suites do not call them.
+- On the hosted copy the saved-session list is shared by all visitors and is
+  wiped when the service restarts.
+- A team has at most six agents, and the orchestrator adds at most two
+  specialists.
 
 ## Try it live
 
@@ -39,6 +164,290 @@ No account needed to read the demo: the notebook
 the outputs of a real 5-turn run, or
 [open it in Colab](https://colab.research.google.com/github/jamelski1/camel/blob/main/demo/role_playing_demo.ipynb)
 to run it with your own key.
+
+## Phase 3, Feature 1: visual multi-agent workflow and team configuration
+
+Branch `phase3`, merged to `main`, which the hosted Playground deploys from.
+Phases 1 and 2 ran a fixed pair of agents. Feature 1 lets the user define the
+team on screen and see it as a diagram before running it.
+
+**The main screen stays as simple as in Phase 2**: the task box, one collapsed
+fold, Start, and the model check. The fold is **Settings: team, models, max
+turns, and run options**; the team panel, the workflow diagram and the run
+options are all inside it, one click away. A one-line summary of the team (or
+of the problem to fix) stays above Start.
+
+**Team configuration panel** (in Settings, `demo/playground.py`). Add or
+remove agents (one to six), and give each a name, a role (its system prompt),
+and a model chosen from the models `demo/model_config.py` knows: the default
+model of every provider in the platform table, the deployment's own
+`MODEL_NAME` / `--model`, and the offline stub. Set the session's **max
+turns** in the same panel. Agents move in the order listed, once each per
+turn; agent 1 leads, opens every turn, and decides when the task is done.
+**Suggest a team for this task** asks the orchestrator (below) to propose
+specialists to add to the core pair.
+
+**Workflow diagram** (`demo/team_config.py`). An inline SVG drawn from the
+panel's rows and nothing else: your task, one box per agent in run order with
+its role and model, an arrow from each to the next, the loop back for the next
+turn with the max turns, and the Narrator. It redraws on every edit, and the
+session screen shows the same diagram for the running (or reopened) session.
+No front-end framework was added.
+
+**The run uses the configuration.** Start runs exactly the agents, roles,
+models and turn limit on the panel. The engine is one `ChatAgent` per
+configured agent, each on its own model; there is no second, fixed team. The
+pair from Phases 1 and 2 is the panel's default team, and the old
+`Playground.start(task, assistant_role, user_role, ...)` call builds that same
+two-agent configuration.
+
+**Saved with the session.** `demo/session_store.py` stores the team as JSON
+in a new `team_config` column (older databases are migrated in place), so a
+reopened session comes back with its agents, roles, models and max turns. A
+session saved before Phase 3 reopens as its two-agent team.
+
+**Errors are messages, not crashes.** An empty team, an agent with no name
+or no role, a model name the configuration does not know, and a max turns
+value that is not a positive whole number are each reported in the one-line
+summary above Start as you edit, and again by Start, which refuses to run and saves nothing.
+
+Every Phase 2 behaviour runs on the configured team: preflight at Start (now
+for every model the team uses), save and reopen, pause and resume, Narrator
+progress flags, and retry.
+
+### Bigger models, one click away
+
+Infrastructure does not replace capability: a weak model with a good team
+around it still fails. So each agent's model list offers four larger models
+next to the free tier, all through OpenRouter (the platform the hosted app
+uses, so the one `OPENROUTER_API_KEY` covers them):
+
+| Model (OpenRouter id) | What it is | Cost |
+|---|---|---|
+| `openrouter/free` | OpenRouter's router over its free models; **the default** | free tier, uses no credits |
+| `anthropic/claude-sonnet-5.5` | Anthropic Sonnet class | paid API credits |
+| `openai/gpt-6.2-sol` | OpenAI GPT class | paid API credits |
+| `openai/gpt-4o` | GPT-4 class (GPT-4o; OpenRouter no longer serves the original `openai/gpt-4`) | paid API credits |
+| `meta-llama/llama-4-maverick` | large open model | paid API credits |
+
+The panel labels each of the four "larger model ..., uses paid API credits"
+and the free one "free tier, uses no credits". No default changed:
+`openrouter/free` is still what the hosted app and OpenRouter's entry in the
+platform table start with. The ids were checked against OpenRouter's public
+model catalog on 2026-12-06 (the list is `LARGER_MODELS` in
+`demo/model_config.py`; catalogs change, so re-check an id that starts
+failing). The orchestrator picks specialist models from the same list: by
+default the session's model, and for a demanding task it may give one
+stronger model to the one specialist whose work carries the result, in which
+case its reason line says so.
+
+**Completion token limit.** Every model the Playground builds asks for at
+most `MAX_COMPLETION_TOKENS` (4096) completion tokens, on every provider.
+Without a limit a request asks for the model's own maximum, and OpenRouter
+refuses a paid call (error 402) unless the balance covers the whole requested
+amount. The constant, and `COMPLETION_TOKEN_OVERRIDES` for a provider or model
+that needs another value, are in `demo/model_config.py`.
+
+### The orchestrator
+
+`demo/orchestrator.py`. The CAMEL pair, the **Task Owner** who delegates and
+the **Expert Assistant** who does the work, is always the core of the team.
+The orchestrator is an agent that reads the task before the session starts
+and proposes specialists to add to that pair, only when the task calls for
+them. In Settings, **Suggest a team for this task** runs it on the task in
+the box, using the model selected for agent 1.
+
+Its rules are conservative, stated in its instructions and enforced in code:
+
+- The core pair is always present and never renamed or duplicated.
+- A specialist is proposed only for a distinct skill the task clearly needs:
+  verifying factual claims, critiquing long-form writing, planning a
+  multi-part task, or testing code.
+- A simple or single-step task gets no additions.
+- One case is not left to judgement: a task that explicitly asks for its
+  facts to be checked, verified, fact-checked or double-checked, or asks for
+  a list of claims to verify, gets a Fact Checker whose job is to actually
+  check the claims in the result, not merely list them.
+- Never more than two additions, never two with the same specialty, and never
+  a second generalist.
+
+The orchestrator writes each specialist's role itself. The code then
+completes it with the duties every specialist has: it speaks after the Expert
+Assistant, addresses only its specialty, hands back a stated result (a
+checker: the claims verified and any it could not verify; a critic: the
+specific changes it recommends), and never redoes the expert's work. The
+model is asked for strict JSON and the answer is read defensively: a proposal
+with an unknown model, a reserved or duplicate name, an empty role, or a role
+that tells the specialist to redo the work is dropped and the reason shown. If
+the answer cannot be read at all, the core pair is kept and the panel says so.
+
+**You approve the team before anything runs.** The proposal only fills the
+agent rows in Settings (core pair first, then the specialists), and the
+orchestrator's reasons appear above the diagram, including when the answer is
+"no additions" and why. Edit or remove any row, then press Start. Nothing is
+added silently, nothing starts on its own, and the session saves the team
+that actually ran. With the offline stub model the orchestrator uses a
+documented keyword stand-in instead of a model call, so the flow works with
+no key.
+
+```bash
+.venv/bin/python demo/playground.py --stub     # offline: every agent defaults to the stub model
+.venv/bin/python demo/test_phase3.py           # Feature 1 checks, offline, no key
+.venv/bin/python demo/test_orchestrator.py     # orchestrator checks, offline, no key
+.venv/bin/python demo/test_phase2.py           # the Phase 2 suite still passes unchanged
+```
+
+On Windows use `.venv\Scripts\python.exe` in place of `.venv/bin/python`.
+The sections below describe Phase 2 and Phase 1 as submitted; where they
+mention the provider dropdown, the model box, or the turn-limit slider, the
+`phase3` branch has the team panel instead.
+
+## Phase 3, Feature 2: evaluation and model comparison
+
+The **Evaluation** tab sits beside the Playground tab; the setup and session
+screens are unchanged. It is an evaluation instrument: its job is to put the
+same task, run under different configurations, side by side on equal footing
+(the core pair against the orchestrator's team; the free model against a
+larger one).
+
+**What it measures.** Everything is read or counted from what a session
+already saves (`demo/evaluation.py`):
+
+- **Outcome:** declared done, stopped at the turn limit, stopped by the user
+  (paused and not resumed), or ended in error. Two more exist because the
+  data has them: stopped for another reason (an agent ended the run), and
+  not finished (a session simply left where it was).
+- **Turns** completed against the session's own limit, and **messages per
+  agent**.
+- **Team shape:** the core pair, or the pair plus specialists, with the
+  models used.
+- **Verification specialist messages**, where a fact checker was on the team.
+- **Transcript size in words**, as a rough stand-in for cost.
+- **Aggregates** per model and per team shape: sessions, how many were
+  declared done, and the average turns of those.
+
+The tab shows the saved sessions newest first, the two aggregate tables, and
+a side-by-side comparison of any two sessions you pick.
+
+**How a comparison run works.** Under "Run a comparison", type one task and
+pick two configurations. A configuration is a team (the core pair, or the
+team the orchestrator proposes for that task) and one model that every agent
+in it uses. Both runs default to the free model, the plan above the button
+names the models and says which ones use paid credits, and nothing runs
+until you press **Run both and compare**. The app then runs the task under
+A, then under B, through the same engine as any session, and saves both as
+ordinary sessions tagged as one comparison, selected for you in the
+side-by-side view. To keep the two runs equal, the task is run as typed (no
+sharpening step) and without the Narrator. If a run fails, the failure is
+saved as that run's outcome and shown in red, and the other run still
+completes.
+
+**The honest limit.** These numbers describe what the sessions did. They are
+not a quality score: a session that was declared done in two turns is not
+shown to be better than one that took five, and "declared done" means the
+Task Owner said so, not that the result is correct. Read the transcripts to
+judge the results. Tokens, cost, and response time are not shown because the
+app does not save them. Only comparison runs record a failure as an outcome;
+an ordinary session that hits an error stays "not finished".
+
+**Data.** One field was added to the session row: `run_group`, the tag the
+two sessions of a comparison share (empty for every other session), migrated
+in place like `team_config`. A failed comparison run is saved with the
+status `error`.
+
+```bash
+.venv/bin/python demo/test_evaluation.py       # evaluation checks, offline, no key
+```
+
+### The correctness screen
+
+The dashboard's metrics describe what a session did. The correctness screen
+asks a different question of one run: does the deliverable say what the task
+called for? It works like a unit test report (`demo/correctness.py`).
+
+- **Spec-first.** At Start, before any agent has spoken, one call on the
+  run's selected model (the first agent's) writes at most 8 checks from the
+  task text alone: the sharpened goal when sharpening ran, otherwise the task
+  as typed. The checks never see the transcript or an answer, so they cannot
+  be fitted to what the team produced. A malformed check is dropped with the
+  reason kept; if the call fails, the run has no checks and goes on as before.
+- **Two kinds of check.** A *value* check names a quantity, the expected
+  number, its unit, and a tolerance (2 percent when none is given). A
+  *coverage* check is a requirement from the task's wording. The test maker
+  is required to add a definition check for any quantity with more than one
+  standard definition (a day as a rotation period or a solar day, say): a
+  coverage check that the deliverable states which definition it used.
+- **Guaranteed by the system.** Coverage checks for the elements the task
+  explicitly asks for (the items it lists after "covering" or "including",
+  and anything it says to list or end with) are guaranteed by the system, not
+  left to the model's choice. The code reads those elements from the task.
+  An element counts as covered by a matching coverage check or by a value
+  check on the same quantity, and the system writes a coverage check of its
+  own only when neither is present. When the suite is over 8, value checks
+  are left out first (the last returned going first, and never one that
+  stands for an element of the task), then the model's other coverage
+  checks, then definition checks; the task-explicit coverage checks are
+  never left out.
+- **Checking.** When the run ends (declared done, an agent stopped, or the
+  turn limit), the Expert Assistant's final message is checked. Value checks
+  are done by code: it finds the figure beside the check's keywords, converts
+  common units (km and miles, hours and Earth days, AU, temperatures), and
+  compares inside the tolerance. A value check grades only a figure stated
+  for its own quantity (in a sentence that has one of the check's quantity
+  words, not just a unit or a general word), and records that no figure was
+  found when the deliverable does not state one. Each coverage check takes
+  one judge call,
+  which must quote the sentence it relied on. A check that cannot be
+  evaluated is recorded as failed with the reason, never passed. The
+  "Check correctness" button on the session screen runs the checks again,
+  including on a reopened session.
+- **Display.** The session screen's Correctness panel lists the checks as
+  pending after Start, then shows a summary line ("Correctness: 7 of 8 checks
+  passed") and one row per check: a green check mark or a red X, the expected
+  value beside what was found, and the evidence sentence under the row. The
+  Evaluation tab's session table shows the score ("7/8") for sessions that
+  have results and nothing for those that do not.
+- **Data.** Two columns were added to the session row, `correctness_checks`
+  and `correctness_results`, migrated in place like `team_config`. Sessions
+  saved before this have no checks and show none.
+
+**The limit.** The checks are generated, so they carry the beliefs of the
+model that wrote them. A wrong expected value fails a correct brief in red.
+That is why the expected value is always shown beside what was found: a
+person can spot a bad test. The value check also reads words and numbers,
+not grammar, so when one sentence states two figures of the same kind it
+passes if either is right. This is a verification harness, not ground truth.
+
+**Comparison runs are not covered.** The comparison runner skips sharpening
+by design and, in this build, writes no checks, so its two sessions have no
+correctness score.
+
+With the offline stub, the checks come from a documented rule instead of a
+model (reference figures when the task names Mars or Venus; the coverage
+checks for the task's listed elements come from the same code path as on a
+real model), so the whole flow can
+be tried with no key. The stub agents reply with canned text, so their runs
+fail the checks.
+
+```bash
+.venv/bin/python demo/test_correctness.py      # correctness checks, offline, no key
+```
+
+**Activity indicator.** The session screen's status strip ends with a live
+indicator (`demo/activity.py`) in place of the old static "Working:" line. It
+is driven by the run's real state: while a call is in flight it names the
+activity (which agent is replying, the Narrator summing up), cycles a verb
+every few seconds, and counts the seconds of that activity as mm:ss; when the
+run is done, stopped, paused, or a step failed, it says that and never keeps
+saying it is working. The page re-reads the state from the server every few
+seconds, a long call shows as a climbing timer (and "still waiting on the
+model" after 90 seconds), and if the server stops answering the indicator
+says so. `demo/test_activity.py` checks it offline.
+
+**Background photo.** The page background (`demo/assets/background.jpg`,
+served by the app itself) is "macro photography of black circuit board" by
+Alexandre Debiève on Unsplash, used under the Unsplash License:
+<https://unsplash.com/photos/macro-photography-of-black-circuit-board-FO7JIlwjOtU>.
 
 ## Phase 2 enhancements
 
@@ -84,9 +493,9 @@ fail at once. The Playground's provider dropdown offers only **OpenAI** and
 **OpenRouter**, the two providers implemented and tested end to end in the
 app.
 
-**Verification (all offline, no API key needed).**
-`demo/test_phase2.py` runs 19 end-to-end checks of the three enhancements and
-all pass. `demo/benchmark_phase2.py` reports: monitor accuracy on 15
+**Verification as submitted for Phase 2 (all offline, no API key needed).**
+`demo/test_phase2.py` ran 19 end-to-end checks of the three enhancements and
+all passed (the Phase 3 build of that file has 24; see Phase 3 quick start). `demo/benchmark_phase2.py` reports: monitor accuracy on 15
 hand-labelled transcripts (all 11 planted flags caught on the exact labelled
 turn, no false positives; precision, recall and F1 all 1.00 on this small
 suite, which shows the detector implements its stated rules rather than that
@@ -162,6 +571,13 @@ erDiagram
     }
 ```
 
+This diagram is the Phase 2 schema. The Phase 3 build keeps the same three
+tables and relationships and has five more columns on `sessions`, each
+migrated in place: `max_turns` (the Phase 2 feedback fix), `team_config`
+(Feature 1, the team as JSON), `run_group` (Feature 2, the tag two comparison
+runs share), and `correctness_checks` and `correctness_results` (Feature 2,
+the checks and their results as JSON). They are columns, not separate tables.
+
 The Phase 2 report carries this schema as a rendered diagram. The original
 proposal lives in the written Phase 1 deliverables in `docs/`:
 
@@ -181,6 +597,14 @@ The next section shows the same system from the other side, the objects that
 exist at runtime today, and ends with a table mapping one onto the other.
 
 ## How the pieces fit together (runtime object diagram)
+
+This section describes the Phase 2 runtime and is kept as that record. Phase 3
+changed two things it shows: the Playground no longer drives CAMEL's
+`RolePlaying` society but runs its own turn loop over one `ChatAgent` per
+configured agent (one to six, each on its own model), and five modules were
+added beside `playground.py`: `team_config`, `orchestrator`, `evaluation`,
+`correctness` and `activity`. The orchestrator runs before a session starts
+and only proposes a team; it is not part of the turn loop.
 
 This diagram describes the
 runtime objects and how they relate, in the same box-and-line notation as the
@@ -329,22 +753,40 @@ How the runtime objects map onto the proposed schema in
 │   ├── check_env.py          <- verifies Python, CAMEL import, key presence
 │   ├── role_playing_demo.py  <- the Phase 1 demo (adapted upstream example)
 │   ├── role_playing_demo.ipynb <- same demo as a notebook, with a saved real run, plus the Playground
-│   ├── playground.py         <- interactive web UI: any task, saved sessions, run controls, narrator, human feedback
-│   ├── session_store.py      <- Phase 2: SQLite write-through store (sessions, messages, guidance)
+│   ├── phase2_demo.ipynb     <- Phase 2: self-contained demo notebook of the three enhancements
+│   ├── playground.py         <- interactive web UI: team panel, saved sessions, run controls, Evaluation tab (changed in Phases 2 and 3)
+│   ├── assets/background.jpg <- Phase 3: page background photo
+│   ├── session_store.py      <- Phase 2: SQLite write-through store (sessions, messages, guidance); Phase 3 added columns
 │   ├── progress_monitor.py   <- Phase 2: deterministic repetition / stall / drift / completion checks
-│   ├── model_config.py       <- Phase 2: preflight checks, error classification, retry with backoff
-│   ├── test_phase2.py        <- Phase 2: offline verification suite (19 checks)
+│   ├── model_config.py       <- Phase 2: preflight checks, error classification, retry with backoff; Phase 3 added the model list
+│   ├── test_phase2.py        <- Phase 2: offline verification suite (19 checks as submitted, 24 now)
+│   ├── team_config.py        <- Phase 3 Feature 1: team configuration, validation, and the workflow diagram (SVG)
+│   ├── test_phase3.py        <- Phase 3 Feature 1: offline verification suite
+│   ├── orchestrator.py       <- Phase 3 Feature 1: proposes specialist agents to add to the core pair
+│   ├── test_orchestrator.py  <- Phase 3 Feature 1: offline verification suite for the orchestrator
+│   ├── evaluation.py         <- Phase 3 Feature 2: session metrics, aggregates, comparison tables
+│   ├── test_evaluation.py    <- Phase 3 Feature 2: offline verification suite
+│   ├── activity.py           <- Phase 3: the live activity indicator's state mapping
+│   ├── test_activity.py      <- Phase 3: offline verification suite for the indicator
+│   ├── correctness.py        <- Phase 3 Feature 2: the correctness screen (spec-first checks)
+│   ├── test_correctness.py   <- Phase 3 Feature 2: offline verification suite for it
 │   └── benchmark_phase2.py   <- Phase 2: offline benchmarks (monitor accuracy, persistence, error handling)
 ├── data/                     <- created at runtime: sessions.db, the Phase 2 session store (not committed)
 └── docs/
     ├── CAMEL_Technical_Report.docx                      <- Phase 1 technical report
     ├── CAMEL_Playground_ER_Diagram_and_Future_Plan.docx <- proposed data model and future plan
     ├── er_diagram_proposed.png                          <- the ER diagram from that document
-    ├── SETUP_NOTES.md        <- every command run, every error, every fix
-    └── demo_output/          <- captured logs proving what ran
+    ├── SETUP_NOTES.md        <- Phase 1: every command run, every error, every fix
+    └── demo_output/          <- Phase 1: captured logs proving what ran
 ```
 
+The private working repository also keeps the Phase 2 report sources in
+`docs/` (`CAMEL_Phase2_IEEE.tex` and its Overleaf archive).
+
 ## Versions installed
+
+This table and the note under it record the Phase 1 Linux setup. The current
+dependency list is in Phase 3 quick start.
 
 | Component | Version | Where |
 |---|---|---|
@@ -368,20 +810,21 @@ cd camel
 ./setup.sh
 ```
 
-Manual path (exactly what `setup.sh` does; these are the commands we ran):
+Manual path (exactly what `setup.sh` does):
 
 ```bash
 git submodule update --init --depth 1 camel      # fetch upstream CAMEL source
 uv python install 3.10                           # CAMEL CI's Python
 uv venv --python 3.10 .venv                      # isolated environment
 uv pip install --python .venv/bin/python -e ./camel   # CAMEL from source (editable)
+uv pip install --python .venv/bin/python gradio==6.30.0   # Playground and test suites (added to setup.sh in Phase 3)
 ```
 
 Fallback if the source install fails on your machine:
 `uv pip install --python .venv/bin/python camel-ai` (PyPI wheel; we did **not**
 need this, the source install succeeded first try).
 
-Without `uv`: `python3.10 -m venv .venv && .venv/bin/pip install -e ./camel`.
+Without `uv`: `python3.10 -m venv .venv && .venv/bin/pip install -e ./camel gradio==6.30.0`.
 Without the submodule at all: `pip install -r requirements.txt` installs the
 same CAMEL version from PyPI, plus Gradio and Jupyter for the Playground and
 the notebook.
@@ -543,7 +986,6 @@ script. It is the last cell of the notebook (renders inline on Colab) and also
 runs standalone:
 
 ```bash
-uv pip install --python .venv/bin/python gradio      # one-time; Windows: .venv\Scripts\python.exe
 .venv/bin/python demo/playground.py                 # opens http://127.0.0.1:7860 in your browser
 .venv/bin/python demo/playground.py --stub          # click around offline, no key
 ```
@@ -636,14 +1078,17 @@ plumbing test, **not** a demonstration of agent intelligence.
 ### Phase 2 tests and benchmarks (offline, no key needed)
 
 ```bash
-.venv/bin/python demo/test_phase2.py        # 19 end-to-end checks for the three enhancements
+.venv/bin/python demo/test_phase2.py        # end-to-end checks for the three enhancements (19 at Phase 2 submission, 24 now)
 .venv/bin/python demo/benchmark_phase2.py   # monitor accuracy, persistence at scale, error handling
 ```
 
 Both run entirely offline against CAMEL's stub model and simulated provider
 errors, so their results do not depend on any provider.
 
-## Current status (as of 2026-11-15)
+## Status at Phase 2 submission (as of 2026-11-15)
+
+This table is the Phase 2 record and is not updated. Phase 3 test results are
+in Phase 3 quick start.
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -718,6 +1163,14 @@ the same pair-programming role. Every Phase 2 claim above is verified by the
 offline suite in `demo/test_phase2.py` and `demo/benchmark_phase2.py`, whose
 outputs are reproducible from this repository.
 
+Phase 3 (the two features in `demo/team_config.py`, `demo/orchestrator.py`,
+`demo/evaluation.py`, `demo/correctness.py` and `demo/activity.py`, their
+changes in `demo/playground.py`, `demo/session_store.py` and
+`demo/model_config.py`, the five new offline suites, and this README update)
+was developed with **Claude Code** (model Claude Fable 5.2) in the same
+pair-programming role. Every Phase 3 commit in the private working repository
+carries a `Co-Authored-By: Claude` trailer.
+
 ## Phase 1 checklist
 
 - [x] Framework built in an isolated environment
@@ -735,6 +1188,14 @@ outputs are reproducible from this repository.
 - [x] Persistent sessions (SQLite store, sidebar open and delete, exact restore)
 - [x] Progress monitoring (repetition, stall, drift, completion) with run-all, turn limit, pause/resume and agent mode
 - [x] Model configuration preflight, error classification and retry with backoff
-- [x] Offline verification suite (19 checks) and benchmarks, all passing
+- [x] Offline verification suite (19 checks at submission) and benchmarks, all passing
 - [x] Code merged to `main` in this repository and redeployed to the hosted Playground
 - [x] Phase 2 report and demo video: both complete, submission through Blackboard (not stored in this repo); video at https://drive.google.com/file/d/1i9ZylyeT1iwc3myuymWmPxV66DeHX-xR/view
+
+## Phase 3 checklist
+
+- [x] Feature 1: visual multi-agent workflow and team configuration, including the orchestrator
+- [x] Feature 2: session evaluation and model comparison dashboard, including the correctness screen
+- [x] Offline verification suites for both features, all passing (counts in Phase 3 quick start)
+- [x] Code merged to `main` in this repository
+- [ ] Phase 3 report and demo video: submitted through Blackboard (not stored in this repo)

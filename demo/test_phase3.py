@@ -1,0 +1,789 @@
+"""Phase 3, Feature 1 verification for the CAMEL Playground: the visual
+multi-agent workflow and team configuration.
+
+Runs fully offline; no API key is needed. Real providers are replaced by
+labelled stub models, so a check can tell which configured model answered
+each move. It covers:
+
+  Configuration errors: an empty team, an agent with no role, a model name the
+  configuration does not know, and a max turns value that is not a positive
+  number are each refused with a clear message, by the validator and by
+  Playground.start, before anything is saved.
+  The workflow diagram: generated from the configuration, one box per agent in
+  run order with the user input and the Narrator, and it changes when the team
+  is edited.
+  A run that uses the configuration: exactly the configured agents, in order,
+  each on its own configured model with its configured role, stopped at the
+  configured max turns.
+  Save and reopen: the team configuration and max turns come back from the
+  session store, and a session saved before Phase 3 still reopens.
+  Phase 2 behaviour on a configured team: preflight at start, pause and resume,
+  Narrator progress flags, guidance, and retry recovery.
+  The panel itself: the Gradio app builds, the team panel and its diagram
+  sit inside one collapsed Settings fold while the main screen keeps the
+  Phase 2 layout, and the panel's handlers add and remove agents, redraw the
+  diagram, and report configuration errors as messages.
+
+Run:  python demo/test_phase3.py
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from camel.models.stub_model import StubModel  # noqa: E402
+from camel.types import ModelType  # noqa: E402
+
+import playground  # noqa: E402
+from model_config import (FREE_MODELS, LARGER_MODELS, STUB_MODEL, known_models,  # noqa: E402
+                          model_key, preflight)
+from playground import PLATFORMS, Playground  # noqa: E402
+from session_store import SessionStore  # noqa: E402
+from team_config import WORKER_ROLE  # noqa: E402
+from team_config import (AgentSpec, LEAD_ROLE, MAX_AGENTS, TeamConfigError,  # noqa: E402
+                         default_team, opening_prompt, parse_max_turns, team_assignment,
+                         team_from_json, team_to_json, validate_team, workflow_svg,
+                         workflow_text)
+
+FAILURES = []
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    print(f"  [{'PASS' if condition else 'FAIL'}] {label}" + (f" — {detail}" if detail else ""))
+    if not condition:
+        FAILURES.append(label)
+
+
+def refused(fn) -> str:
+    """The message fn() is refused with, or '' if it was not refused."""
+    try:
+        fn()
+    except Exception as exc:  # the message is what the checks look at
+        return str(exc)
+    return ""
+
+
+KNOWN = known_models(PLATFORMS, env={})
+OPENAI = model_key("openai", PLATFORMS["openai"][1])
+GROQ = model_key("groq", PLATFORMS["groq"][1])
+TEAM = [
+    {"name": "Planner", "role": "Break the task into steps and hand out one step at a time.",
+     "model": OPENAI},
+    {"name": "Researcher", "role": "Find the facts the current step needs.", "model": GROQ},
+    {"name": "Writer", "role": "Write up the result of the current step.", "model": STUB_MODEL},
+]
+db = Path(tempfile.mkdtemp()) / "sessions.db"
+
+
+def saved_count() -> int:
+    store = SessionStore(db)
+    try:
+        return len(store.list_sessions())
+    finally:
+        store.close()
+
+
+# --------------------------------------------------------------------------
+print("Feature 1a: the models an agent can be given come from model_config")
+check("every provider default and the stub are known",
+      all(model_key(p, m) in KNOWN for p, (_k, m) in PLATFORMS.items())
+      and STUB_MODEL in KNOWN, f"{len(KNOWN)} models")
+check("a deployment's own MODEL_NAME is known too",
+      model_key("openrouter", "some/model:free") in known_models(
+          PLATFORMS, env={"MODEL_PLATFORM": "openrouter", "MODEL_NAME": "some/model:free"}))
+
+LARGER = [model_key(p, m) for p, m, _ in LARGER_MODELS]
+check("the larger models are pinned: Sonnet-class, GPT-class, GPT-4 class, large open model",
+      LARGER == ["openrouter:anthropic/claude-sonnet-5.5", "openrouter:openai/gpt-6.2-sol",
+                 "openrouter:openai/gpt-4o", "openrouter:meta-llama/llama-4-maverick"]
+      and all(k in KNOWN and KNOWN[k].larger and KNOWN[k].cost == "paid"
+              and KNOWN[k].key_var == "OPENROUTER_API_KEY" for k in LARGER))
+FREE = model_key(*FREE_MODELS[0])
+check("the panel labels say which choices use paid credits and which are free",
+      all("uses paid API credits" in KNOWN[k].panel_label for k in LARGER)
+      and FREE == "openrouter:openrouter/free" and KNOWN[FREE].cost == "free"
+      and "free tier, uses no credits" in KNOWN[FREE].panel_label
+      and not any("paid" in c.panel_label for k, c in KNOWN.items() if k not in LARGER),
+      KNOWN[LARGER[0]].panel_label)
+import model_config  # noqa: E402
+import evaluation  # noqa: E402
+import orchestrator  # noqa: E402
+
+GPT4O = "openrouter:openai/gpt-4o"
+check("GPT-4o is offered through OpenRouter, labelled as a paid GPT-4 class model",
+      KNOWN[GPT4O].panel_label
+      == "openai/gpt-4o via openrouter · larger model (GPT-4 class), uses paid API credits"
+      and KNOWN[GPT4O].platform == "openrouter" and KNOWN[GPT4O].model_name == "openai/gpt-4o"
+      and KNOWN[GPT4O].key_var == "OPENROUTER_API_KEY", KNOWN[GPT4O].panel_label)
+check("GPT-4o keeps the standard completion cap, with no override of its own",
+      model_config.MAX_COMPLETION_TOKENS == 4096
+      and model_config.model_settings("openrouter", "openai/gpt-4o") == {"max_tokens": 4096}
+      and not any("gpt-4o" in str(k) for k in model_config.COMPLETION_TOKEN_OVERRIDES))
+check("the orchestrator may assign GPT-4o, and is told it is a stronger, paid model",
+      GPT4O in orchestrator.stronger_models(KNOWN)
+      and GPT4O in orchestrator.build_prompt("Any task", KNOWN, FREE).split(
+          "Stronger models (they use paid credits): ")[1])
+check("the comparison runner offers GPT-4o and says it uses paid credits",
+      "openai/gpt-4o via openrouter** (uses paid API credits)" in evaluation.plan_text(
+          [evaluation.RunConfig(evaluation.CORE_TEAM, GPT4O),
+           evaluation.RunConfig(evaluation.CORE_TEAM, FREE)], KNOWN, 6))
+check("the retired openai/gpt-4 id is not offered",
+      "openrouter:openai/gpt-4" not in KNOWN)
+check("openrouter/free is still OpenRouter's default, and the larger models change no default",
+      PLATFORMS["openrouter"][1] == "openrouter/free"
+      and list(KNOWN)[:len(PLATFORMS)] == [model_key(p, m) for p, (_k, m) in PLATFORMS.items()]
+      and not KNOWN[FREE].larger)
+check("an agent row can select each larger model",
+      all(validate_team([{"name": "Solo", "role": "Do the task.", "model": k}], 3, KNOWN)[0][0].model == k
+          for k in LARGER))
+check("an unknown model is still refused next to them",
+      "does not know" in refused(lambda: validate_team(
+          [{"name": "Solo", "role": "Do the task.", "model": "openrouter:anthropic/claude-sonnet-9"}],
+          3, KNOWN)))
+check("preflight accepts each larger model with the OpenRouter key and refuses it without",
+      all(preflight(PLATFORMS, KNOWN[k].platform, KNOWN[k].model_name,
+                    env={"OPENROUTER_API_KEY": "test-key-not-real"}).ok
+          and not preflight(PLATFORMS, KNOWN[k].platform, KNOWN[k].model_name, env={}).ok
+          for k in LARGER))
+
+# --------------------------------------------------------------------------
+print("Feature 1a2: every model is built with a capped completion token limit")
+import model_config  # noqa: E402
+
+check("the cap is one named constant, 4096 tokens",
+      model_config.MAX_COMPLETION_TOKENS == 4096
+      and model_config.model_settings("openrouter", "openai/gpt-6.2-sol") == {"max_tokens": 4096})
+built = []
+
+
+def fake_create(**kwargs):
+    built.append(kwargs)
+    return kwargs
+
+
+for _key, _choice in KNOWN.items():
+    if not _choice.stub:
+        model_config.build_model(fake_create, _choice.platform, _choice.model_name)
+check("every known model, on every provider, is built with the cap",
+      len(built) == len(KNOWN) - 1
+      and all(b["model_config_dict"] == {"max_tokens": 4096} for b in built)
+      and {b["model_platform"] for b in built} == set(PLATFORMS))
+_saved_key = os.environ.get("OPENROUTER_API_KEY")
+os.environ["OPENROUTER_API_KEY"] = "test-key-not-real"
+try:
+    gpt, _label = playground.make_model("openrouter", "openai/gpt-6.2-sol")
+    check("the OpenRouter GPT-class model built by the Playground carries the cap",
+          type(gpt).__name__ == "OpenRouterModel"
+          and gpt.model_config_dict.get("max_tokens") == 4096, str(gpt.model_config_dict))
+    sent = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(*args, **kwargs):
+        sent.update(kwargs)
+        raise _Stop()
+
+    gpt._client.chat.completions.create = _capture
+    try:
+        gpt.run([{"role": "user", "content": "hello"}])
+    except Exception:
+        pass
+    check("the request it sends asks for 4096 tokens, not the model's maximum",
+          sent.get("max_tokens") == 4096 and sent.get("model") == "openai/gpt-6.2-sol",
+          str({k: v for k, v in sent.items() if k != "messages"}))
+    from orchestrator import chat_agent_ask  # noqa: E402
+    sent.clear()
+    try:
+        chat_agent_ask(gpt)("Task: plan a trip")
+    except Exception:
+        pass
+    check("the orchestrator's call carries the cap too", sent.get("max_tokens") == 4096,
+          str({k: v for k, v in sent.items() if k != "messages"}))
+    checked = []
+    real_create = playground.ModelFactory.create
+    playground.ModelFactory.create = staticmethod(lambda **kw: checked.append(kw))
+    try:
+        playground.make_model("openrouter", "openrouter/free")
+    finally:
+        playground.ModelFactory.create = real_create
+    check("the free default is capped the same way",
+          checked[0]["model_config_dict"] == {"max_tokens": 4096})
+finally:
+    if _saved_key is None:
+        os.environ.pop("OPENROUTER_API_KEY", None)
+    else:
+        os.environ["OPENROUTER_API_KEY"] = _saved_key
+model_config.COMPLETION_TOKEN_OVERRIDES.update({"ollama": None, "openrouter:big/model": 16000})
+try:
+    check("a provider or a model that needs another value can have one",
+          model_config.model_settings("ollama", "llama3.1:8b") == {}
+          and model_config.model_settings("openrouter", "big/model") == {"max_tokens": 16000}
+          and model_config.model_settings("openrouter", "openrouter/free") == {"max_tokens": 4096})
+finally:
+    model_config.COMPLETION_TOKEN_OVERRIDES.clear()
+
+# --------------------------------------------------------------------------
+print("Feature 1b: configuration errors are refused with a clear message")
+specs, turns = validate_team(TEAM, "7", KNOWN)
+check("a valid team passes", [s.name for s in specs] == ["Planner", "Researcher", "Writer"]
+      and turns == 7 and all(isinstance(s, AgentSpec) for s in specs))
+
+no_role = [dict(TEAM[0]), dict(TEAM[1], role="   "), dict(TEAM[2])]
+bad_model = [dict(TEAM[0]), dict(TEAM[1], model="openai:gpt-9-imaginary")]
+error_cases = [
+    ("empty team", [], 12, "team is empty"),
+    ("agent with no role", no_role, 12, "Agent 2 (Researcher) has no role"),
+    ("unknown model name", bad_model, 12, "does not know"),
+    ("max turns of zero", TEAM, 0, "positive whole number"),
+    ("negative max turns", TEAM, -3, "positive whole number"),
+    ("max turns that is not a number", TEAM, "twelve", "positive whole number"),
+    ("fractional max turns", TEAM, "2.5", "positive whole number"),
+    ("empty max turns", TEAM, "", "Max turns is empty"),
+    ("agent with no name", [dict(TEAM[0], name="")], 12, "has no name"),
+    ("two agents with the same name", [dict(TEAM[0]), dict(TEAM[1], name="planner")], 12,
+     "must be different"),
+    ("more agents than the panel holds",
+     [dict(TEAM[0], name=f"A{i}") for i in range(MAX_AGENTS + 1)], 12, "at most"),
+]
+for label, agents, max_turns, expected in error_cases:
+    message = refused(lambda: validate_team(agents, max_turns, KNOWN))
+    check(f"validator refuses: {label}", expected in message, message or "not refused")
+check("the errors are TeamConfigError, a ValueError",
+      issubclass(TeamConfigError, ValueError) and parse_max_turns(" 9 ") == 9)
+
+before = saved_count()
+for label, agents, max_turns, expected in error_cases[:6]:
+    pg_bad = Playground(db_path=str(db))
+    message = refused(lambda: pg_bad.start("Plan a picnic", team=agents, max_turns=max_turns,
+                                           specify=False))
+    check(f"start refuses: {label}", expected in message and pg_bad.session is None,
+          message or "not refused")
+check("a refused configuration saves nothing", saved_count() == before,
+      f"{saved_count()} sessions saved")
+
+# --------------------------------------------------------------------------
+print("Feature 1c: the workflow diagram is generated from the configuration")
+labels = {c.key: c.label for c in KNOWN.values()}
+svg = workflow_svg(specs, 7, labels)
+order = [svg.index(f"{i}. {s.name}") for i, s in enumerate(specs, 1)]
+check("one box per agent, in run order",
+      svg.count('class="agent-box"') == 3 and order == sorted(order))
+check("user input, Narrator, and the loop are drawn",
+      'class="wf-task"' in svg and "Your task" in svg and 'class="wf-narrator"' in svg
+      and 'class="wf-loop"' in svg and "up to 7 turns" in svg)
+check("arrows connect the flow", svg.count('marker-end="url(#wf-arrow)"') >= 6,
+      f"{svg.count('marker-end')} arrows")
+check("each box shows the agent's role and model",
+      "Find the facts the current step" in svg and labels[GROQ] in svg)
+edited = specs[:2] + [AgentSpec("Fact Checker", "Verify every claim.", STUB_MODEL)] + specs[2:]
+svg2 = workflow_svg(edited, 3, labels)
+check("editing the team changes the diagram",
+      svg2 != svg and svg2.count('class="agent-box"') == 4 and "3. Fact Checker" in svg2
+      and "4. Writer" in svg2 and "up to 3 turns" in svg2)
+svg_one = workflow_svg(specs[:1], 7, labels)
+check("removing agents removes their boxes",
+      svg_one.count('class="agent-box"') == 1 and "Researcher" not in svg_one)
+check("an empty team draws a placeholder, not an error",
+      'class="wf-empty"' in workflow_svg([], None) and "no agents yet" in workflow_text([]))
+check("names are escaped in the diagram",
+      "<script>" not in workflow_svg([{"name": "<script>x", "role": "r", "model": "m"}]))
+many = workflow_svg([AgentSpec(f"Agent {i}", "role", STUB_MODEL) for i in range(1, 7)], 5)
+check("a six-agent team wraps onto a second row", many.count('class="agent-box"') == 6)
+
+# --------------------------------------------------------------------------
+print("Feature 1d: a run uses exactly the configured agents, roles, models, and limit")
+
+
+class LabelledStub(StubModel):
+    """An offline model that signs its replies, counts its calls, keeps the
+    system prompts it was sent, and can fail its first calls on purpose."""
+
+    def __init__(self, label: str, fail_first: int = 0, error: str = "429 Too Many Requests"):
+        super().__init__(ModelType.STUB)
+        self.label, self.calls, self.systems = label, 0, []
+        self.fail_first, self.error = fail_first, error
+
+    def _run(self, messages, response_format=None, tools=None):
+        if self.fail_first > 0:
+            self.fail_first -= 1
+            raise RuntimeError(self.error)
+        self.calls += 1
+        self.systems.append(str(messages[0].get("content", "")) if messages else "")
+        response = super()._run(messages, response_format, tools)
+        response.choices[0].message.content = f"[{self.label}] move {self.calls}"
+        return response
+
+
+built: dict = {}
+plan: dict = {}          # label -> number of first calls that should fail
+
+
+def fake_make_model(platform, model_name, stub=False):
+    label = "stub" if stub else f"{platform}:{model_name}"
+    built[label] = LabelledStub(label, fail_first=plan.get(label, 0))
+    return built[label], label
+
+
+real_make_model = playground.make_model
+playground.make_model = fake_make_model
+saved_env = {k: os.environ.get(k) for k in ("OPENAI_API_KEY", "GROQ_API_KEY")}
+os.environ["OPENAI_API_KEY"] = os.environ["GROQ_API_KEY"] = "test-key-not-real"
+try:
+    pg = Playground(db_path=str(db))
+    pg.start("Plan a weekend in Montreal on a student budget", team=TEAM, max_turns=2,
+             specify=False)
+    check("the session's team is the configured team",
+          [(s.name, s.role, s.model) for s in pg.team]
+          == [(a["name"], a["role"], a["model"]) for a in TEAM]
+          and pg.session.names == ["Planner", "Researcher", "Writer"])
+    check("one model was built per configured model, and no other",
+          sorted(built) == sorted([OPENAI, GROQ, "stub"]), ", ".join(sorted(built)))
+    new = pg.run_turns(1)
+    spoken = [(who, text) for who, text in new if who in pg.session.names]
+    check("the agents move in the configured order",
+          [who for who, _ in spoken] == ["Planner", "Researcher", "Writer"])
+    check("each agent's move came from its own configured model",
+          [text for _, text in spoken]
+          == [f"[{OPENAI}] move 1", f"[{GROQ}] move 1", "[stub] move 1"],
+          "; ".join(text for _, text in spoken))
+    check("each agent's system prompt carries its configured role",
+          all(a["role"] in built["stub" if a["model"] == STUB_MODEL else a["model"]].systems[0]
+              and f"You are {a['name']}" in
+              built["stub" if a["model"] == STUB_MODEL else a["model"]].systems[0]
+              for a in TEAM))
+    pg.run_turns(5)
+    check("the configured max turns stops the run",
+          pg.turn == 2 and pg.terminated.startswith("Turn limit reached (2 turns)"),
+          f"turn {pg.turn}, {pg.terminated!r}")
+    check("every model was called once per turn and no more",
+          [built[k].calls for k in (OPENAI, GROQ, "stub")] == [2, 2, 2],
+          str({k: m.calls for k, m in built.items()}))
+    check("mixed models are named in the session's mode line",
+          pg.mode.startswith("Mixed models:") and "Researcher" in pg.mode, pg.mode)
+
+    # ----------------------------------------------------------------------
+    print("Feature 1e: the configuration is saved with the session and reopened")
+    built.clear()
+    pg = Playground(db_path=str(db))
+    pg.start("Write a field guide to city birds", team=TEAM, max_turns=7, specify=False)
+    pg.run_turns(2)
+    pg.guide("Keep every entry under fifty words")
+    transcript_before, turn_before = list(pg.transcript), pg.turn
+
+    store = SessionStore(db)
+    row = store.get_session(pg.session_id)
+    store.close()
+    check("the store holds the team configuration and max turns",
+          row["team"] == pg.team and row["max_turns"] == 7
+          and team_from_json(row["team_config"]) == team_from_json(team_to_json(TEAM)))
+
+    built.clear()
+    pg2 = Playground.reopen(pg.session_id, str(db))
+    check("reopen restores every agent's name, role, and model, in order",
+          pg2.team == pg.team and [s.model for s in pg2.team] == [OPENAI, GROQ, STUB_MODEL])
+    check("reopen restores max turns", pg2.max_turns == 7, f"max_turns {pg2.max_turns}")
+    check("reopen restores the transcript and turn count",
+          pg2.transcript == transcript_before and pg2.turn == turn_before,
+          f"{len(pg2.transcript)} entries, turn {pg2.turn}")
+    check("reopen rebuilds the configured models", sorted(built) == sorted([OPENAI, GROQ, "stub"]))
+    check("the reopened session draws the same diagram",
+          workflow_svg(pg2.team, pg2.max_turns, labels) == workflow_svg(pg.team, 7, labels))
+    more = pg2.run_turns(1)
+    check("the reopened session continues with the same team",
+          pg2.turn == turn_before + 1
+          and [w for w, _ in more if w in pg2.session.names] == ["Planner", "Researcher", "Writer"])
+    check("the guidance note reaches the agents after reopen",
+          "Keep every entry under fifty words" in str(
+              pg2.session.agents["Planner"].memory.get_context()[0]))
+    pg2.run_turns(20)
+    check("the restored max turns still stops the run", pg2.turn == 7, f"turn {pg2.turn}")
+
+    # A session saved before Phase 3: no team_config column at all.
+    old_db = Path(tempfile.mkdtemp()) / "phase2.db"
+    con = sqlite3.connect(old_db)
+    con.executescript("""
+        CREATE TABLE sessions (session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, task_original TEXT NOT NULL,
+            specified_task TEXT NOT NULL DEFAULT '', assistant_role TEXT NOT NULL,
+            user_role TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
+            model_name TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT '',
+            concise INTEGER NOT NULL DEFAULT 1, turn INTEGER NOT NULL DEFAULT 0,
+            max_turns INTEGER NOT NULL DEFAULT 12, status TEXT NOT NULL DEFAULT 'in_progress');
+        CREATE TABLE messages (session_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+            speaker TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (session_id, seq));
+        CREATE TABLE guidance (session_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+            turn INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (session_id, seq));
+        INSERT INTO sessions (created_at, updated_at, task_original, assistant_role, user_role,
+            platform, model_name, mode, turn, max_turns)
+            VALUES ('2026-11-20T10:00:00', '2026-11-20T10:00:00', 'Plan a trip', 'Travel Planner',
+                    'Student', 'stub', 'STUB', 'STUB MODEL', 1, 9);
+        INSERT INTO messages VALUES (1, 0, 'Student', 'Instruction: pick a city');
+        INSERT INTO messages VALUES (1, 1, 'Travel Planner', 'Solution: Montreal');
+    """)
+    con.commit()
+    con.close()
+    old = Playground.reopen(1, str(old_db))
+    check("a session saved before Phase 3 reopens as its two-agent team",
+          [s.name for s in old.team] == ["Student", "Travel Planner"]
+          and old.max_turns == 9 and old.turn == 1 and len(old.transcript) == 2)
+    old.run_turns(1)
+    check("and it continues", old.turn == 2)
+
+    # ----------------------------------------------------------------------
+    print("Feature 1f: Phase 2 behaviour holds on a configured team")
+    os.environ.pop("GROQ_API_KEY")
+    before = saved_count()
+    pg_key = Playground(db_path=str(db))
+    message = refused(lambda: pg_key.start("Plan a picnic", team=TEAM, max_turns=4, specify=False))
+    check("preflight runs at start for every configured model",
+          "Model setup check failed for Researcher" in message and "GROQ_API_KEY" in message
+          and pg_key.session is None and saved_count() == before, message)
+    os.environ["GROQ_API_KEY"] = "test-key-not-real"
+
+    built.clear()
+    pg3 = Playground(db_path=str(db))
+    pg3.start("Draft a study plan", team=TEAM, max_turns=6, specify=False)
+    pg3.run_turns(1)
+    pg3.set_paused(True)
+    check("a paused run makes no progress", pg3.run_turns(3) == [] and pg3.turn == 1)
+    pg3.set_paused(False)
+    pg3.run_turns(1)
+    check("a resumed run continues", pg3.turn == 2)
+    human = pg3.instruct("Summarise the plan in three bullet points")
+    check("a human instruction is answered by the rest of the team, in order",
+          [w for w, _ in human if w != "Narrator"] == ["Human", "Researcher", "Writer"]
+          and pg3.turn == 3, str([w for w, _ in human]))
+
+    stub_team = [dict(a, model=STUB_MODEL) for a in TEAM]
+    playground.make_model = real_make_model     # the real stub repeats itself
+    pg4 = Playground(db_path=str(db))
+    pg4.start("Draft a study plan", team=stub_team, max_turns=6, specify=False)
+    flagged = pg4.run_turns(1) + pg4.run_turns(1) + pg4.run_turns(1)
+    check("Narrator progress flags fire on a configured team",
+          any(w == "Narrator" and "repeating" in t for w, t in flagged)
+          and any(w == "Narrator" and "stalled" in t for w, t in flagged),
+          pg4.monitor.summary_line())
+    playground.make_model = fake_make_model
+
+    built.clear()
+    plan[GROQ] = 1                               # Researcher's first call hits a rate limit
+    real_retry = playground.call_with_retry
+    playground.call_with_retry = lambda fn, on_retry=None: real_retry(
+        fn, sleep=lambda s: None, on_retry=on_retry)
+    pg5 = Playground(db_path=str(db))
+    pg5.start("Draft a study plan", team=TEAM, max_turns=6, specify=False)
+    recovered = pg5.run_turns(1)
+    playground.call_with_retry = real_retry
+    plan.clear()
+    check("a transient provider failure is retried and the turn completes",
+          pg5.turn == 1 and [w for w, _ in recovered if w in pg5.session.names]
+          == ["Planner", "Researcher", "Writer"]
+          and any(w == "System" and "being retried" in t for w, t in pg5.transcript),
+          "; ".join(t for w, t in pg5.transcript if w == "System"))
+
+    plan[GROQ] = 1
+    built.clear()
+    pg6 = Playground(db_path=str(db))
+    pg6.start("Draft a study plan", team=TEAM, max_turns=6, specify=False)
+    built[GROQ].error = "401 invalid api key"
+    message = refused(lambda: pg6.run_turns(1))
+    plan.clear()
+    check("a rejected key fails fast and keeps what was already said",
+          "401" in message and pg6.turn == 0
+          and [w for w, _ in pg6.transcript] == ["Planner"], message)
+finally:
+    playground.make_model = real_make_model
+    for key, value in saved_env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+# --------------------------------------------------------------------------
+print("Feature 1g: the classic pair is a default configuration, not a second engine")
+legacy = Playground(db_path=str(db))
+legacy.start("Write a small trading bot in Python", "Python Programmer", "Stock Trader",
+             None, None, True, False, max_turns=3)
+check("the Phase 1 and 2 arguments build a two-agent configuration",
+      [(s.name, s.model) for s in legacy.team]
+      == [("Stock Trader", STUB_MODEL), ("Python Programmer", STUB_MODEL)]
+      and legacy.team == default_team("Python Programmer", "Stock Trader", STUB_MODEL))
+legacy.run_turns(1)
+check("and it runs on the team engine",
+      type(legacy.session).__name__ == "TeamSession" and legacy.turn == 1
+      and not hasattr(playground, "RolePlaying"))
+
+# --------------------------------------------------------------------------
+print("Feature 1g2: the default lead delegates, and the goal is the team's assignment")
+check("the default Task Owner role text is pinned", LEAD_ROLE == (
+    "You are the task owner: you want the task done, and you delegate it. "
+    "You do not do it. Your first message is the handoff, not an attempt: pass "
+    "the task to the next agent in plain words, with any constraints that "
+    "matter (length, audience, format). On every later move, follow up on what "
+    "was delivered: give one clear instruction for the next piece or for one "
+    "specific correction. You must not answer the task yourself: never write "
+    "the explanation, the content, or the solution, not even a draft or an "
+    "example. Declare CAMEL_TASK_DONE only after the expert has delivered a "
+    "result that completes the task. If any revision was made along the way, "
+    "your last instruction before declaring CAMEL_TASK_DONE asks the expert for "
+    "the complete final version in a single message, and you declare it only "
+    "once that full version is in the conversation."))
+check("the default Expert Assistant role text is pinned", WORKER_ROLE == (
+    "You are the expert who does the work. Carry out the latest instruction "
+    "you were given with a specific, concrete result, then stop and wait for "
+    "the next instruction. When you revise something you produced earlier, "
+    "return the complete revised version in full: never just the part that "
+    "changed, and never a description of the change."))
+check("the default team's lead carries that role and the expert does the work",
+      legacy.team[0].role == LEAD_ROLE and legacy.team[1].role == WORKER_ROLE)
+OLD_ROLES = [AgentSpec("Task Owner", "You are the task owner (the wording saved earlier).", STUB_MODEL),
+             AgentSpec("Expert Assistant", "You are the expert who does the work (saved earlier).",
+                       STUB_MODEL)]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as _tmp:
+    _db = os.path.join(_tmp, "roles.db")
+    _pg = Playground(db_path=_db)
+    _pg.start("Explain tides", team=OLD_ROLES, max_turns=3, specify=False)
+    _back = Playground.reopen(_pg.session_id, _db)
+    check("a session saved with earlier role text reopens with that text, not the new default",
+          [s.role for s in _back.team] == [s.role for s in OLD_ROLES]
+          and _back.team[0].role != LEAD_ROLE and _back.team[1].role != WORKER_ROLE)
+    del _pg, _back
+FRAME = ("This assignment is addressed to the team as a whole, not to whoever "
+         "speaks first. Producing the work it describes (the explanation, the "
+         "content, or the solution) belongs to the agent whose role is to do "
+         "that work; every other agent contributes only what its own role "
+         "describes.")
+check("the goal phrasing is pinned",
+      team_assignment("Explain why the sky is blue.", 2)
+      == "The team's assignment: Explain why the sky is blue.\n\n" + FRAME
+      and team_assignment("Explain why the sky is blue.", 1)
+      == "Your assignment: Explain why the sky is blue.")
+sharp = Playground(db_path=str(db))
+sharp.start("Explain why the sky is blue", "Expert Assistant", "Task Owner",
+            None, None, True, True, max_turns=3)     # sharpening on (stub specifier)
+rulebooks = {name: agent.system_message.content for name, agent in sharp.session.agents.items()}
+check("a sharpened goal reaches every agent as the team's assignment",
+      bool(sharp.specified_task) and all(
+          f"The team's assignment: {sharp.specified_task}\n\n{FRAME}" in text
+          and "The task:" not in text for text in rulebooks.values()),
+      f"sharpened goal: {sharp.specified_task!r}")
+plain = Playground(db_path=str(db))
+plain.start("Explain why the sky is blue", "Expert Assistant", "Task Owner",
+            None, None, True, False, max_turns=3)    # sharpening off
+check("an unsharpened goal is framed the same way, and sharpening stays optional",
+      plain.specified_task == "" and all(
+          "The team's assignment: Explain why the sky is blue\n\n" + FRAME in a.system_message.content
+          for a in plain.session.agents.values()))
+check("the opening prompt asks for the role's move, not for the work",
+      plain._prompt_for("Task Owner") == opening_prompt("Task Owner")
+      == "The session is starting and you move first, Task Owner. Make your "
+         "opening move exactly as your role describes."
+      and "Begin working" not in opening_prompt("Task Owner"))
+
+# --------------------------------------------------------------------------
+print("Feature 1h: the panel in the app")
+os.environ["PLAYGROUND_DB"] = str(db)
+hosted = playground.build_ui(default_platform="openrouter", default_model="openrouter/free")
+dropdowns = [b for b in hosted.blocks.values() if type(b).__name__ == "Dropdown"
+             and b.label == "Model"]
+offered = {value: label for label, value in dropdowns[0].choices}
+check("with the hosted settings every agent defaults to openrouter/free",
+      len(dropdowns) == MAX_AGENTS and all(d.value == FREE for d in dropdowns))
+check("the panel offers the larger models, labelled as paid, beside the free one",
+      all(k in offered and "uses paid API credits" in offered[k] for k in LARGER)
+      and "free tier, uses no credits" in offered[FREE], offered[LARGER[0]])
+ui = playground.build_ui(default_stub=True)
+fns = {}
+for f in ui.fns.values() if isinstance(ui.fns, dict) else ui.fns:
+    fns.setdefault(getattr(f, "api_name", None) or f.name, f.fn)
+
+
+def inside(block, label_start: str) -> bool:
+    """Is this component inside an accordion whose label starts this way?"""
+    parent = getattr(block, "parent", None)
+    while parent is not None:
+        if type(parent).__name__ == "Accordion" and str(parent.label).startswith(label_start):
+            return True
+        parent = getattr(parent, "parent", None)
+    return False
+
+
+blocks = list(ui.blocks.values())
+by_label = {}
+for blk in blocks:
+    by_label.setdefault(str(getattr(blk, "label", None) or getattr(blk, "value", "")), blk)
+settings = [blk for blk in blocks if type(blk).__name__ == "Accordion"
+            and str(blk.label).startswith("Settings")]
+team_parts = [blk for blk in blocks
+              if str(getattr(blk, "label", "")).startswith(("Role (", "Model", "Max turns"))
+              or str(getattr(blk, "label", "")).endswith(" name")
+              or (type(blk).__name__ == "Button"
+                  and blk.value in ("Add agent", "Remove", "Suggest a team for this task"))
+              or (type(blk).__name__ == "HTML" and getattr(blk, "label", "") == "Team workflow")]
+check("the team panel lives in one Settings fold that starts collapsed",
+      len(settings) == 1 and settings[0].open is False
+      and len(team_parts) == 4 * MAX_AGENTS + 4
+      and all(inside(blk, "Settings") for blk in team_parts),
+      f"{len(team_parts)} team controls, {sum(inside(b, 'Settings') for b in team_parts)} in Settings")
+check("the main screen keeps the Phase 2 layout: task, Start, and the model check outside Settings",
+      not inside(by_label["What should the agents work on?"], "Settings")
+      and not inside(by_label["Start"], "Settings")
+      and not inside(by_label["Check team and model setup"], "Settings")
+      and any(type(blk).__name__ == "Markdown" and "Team ready" in str(blk.value)
+              and not inside(blk, "Settings") for blk in blocks))
+check("the app builds with the team panel",
+      all(name in fns for name in ("team_add", "team_remove1", "start", "preflight", "draw")),
+      ", ".join(sorted(str(n) for n in fns)))
+
+
+def rows(agents):
+    """The panel's flat field values for a list of agents."""
+    pad = agents + [{"name": "", "role": "", "model": ""}] * (MAX_AGENTS - len(agents))
+    return ([a["name"] for a in pad] + [a["role"] for a in pad] + [a["model"] for a in pad])
+
+
+def value(update):
+    return update.get("value") if isinstance(update, dict) else update
+
+
+panel_team = [dict(a, model=STUB_MODEL) for a in TEAM[:2]]
+added = fns["team_add"](2, *rows(panel_team))
+check("Add agent shows one more row", added[0] == 3
+      and [u.get("visible") for u in added[1:1 + MAX_AGENTS]] == [True] * 3 + [False] * 3)
+svg_panel, verdict = fns["draw"](2, *rows(panel_team), "5")
+check("the panel draws the diagram from its rows",
+      svg_panel.count('class="agent-box"') == 2 and verdict.startswith("**Team ready:**"), verdict)
+svg_added, verdict = fns["draw"](added[0], *[value(u) for u in added[1 + MAX_AGENTS:]], "5")
+check("a new agent appears in the diagram, and its missing role is reported",
+      svg_added.count('class="agent-box"') == 3 and "has no role" in verdict, verdict)
+removed = fns["team_remove1"](2, *rows(panel_team))
+check("Remove takes that agent out of the rows",
+      removed[0] == 1 and value(removed[1 + MAX_AGENTS]) == "Researcher")
+panel_messages = {
+    "empty team": fns["draw"](0, *rows([]), "5")[1],
+    "unknown model": fns["draw"](2, *rows([panel_team[0], dict(panel_team[1], model="gpt-nope")]), "5")[1],
+    "bad max turns": fns["draw"](2, *rows(panel_team), "-1")[1],
+}
+check("the panel reports each configuration error as a message",
+      "team is empty" in panel_messages["empty team"]
+      and "does not know" in panel_messages["unknown model"]
+      and "positive whole number" in panel_messages["bad max turns"]
+      and all("**Fix before starting:**" in m for m in panel_messages.values()))
+check("the preflight button reports a bad team instead of raising",
+      "has no role" in fns["preflight"](2, *rows([panel_team[0], dict(panel_team[1], role="")]), "5"))
+ok = fns["preflight"](2, *rows(panel_team), "5")
+check("the preflight button checks the team's models", "Ready to start." in ok and "used by" in ok)
+
+import gradio as gr  # noqa: E402
+
+start = fns["start"]
+message = ""
+try:
+    list(start(Playground(), "Plan a picnic", [], True, True, "5"))
+except gr.Error as exc:
+    message = str(exc)
+check("Start with an empty team shows an error, not a crash", "team is empty" in message, message)
+steps = list(start(Playground(), "Plan a picnic", panel_team, False, True, "5"))
+final = steps[-1]
+check("Start runs the panel's team and shows its diagram on the session screen",
+      [s.name for s in final[0].team] == ["Planner", "Researcher"] and final[0].max_turns == 5
+      and final[5].count('class="agent-box"') == 2 and "Planner" in final[3])
+
+# --------------------------------------------------------------------------
+print("Feature 1i: failure messages are red, ordinary messages are not")
+red, is_red = model_config.error_text, model_config.is_error_text
+check("error_text marks text red, and the page CSS carries the same colour",
+      red("x") == '<span class="pg-error" style="color:#dc2626">x</span>'
+      and is_red(red("x")) and not is_red("x")
+      and ".pg-error" in playground.PAGE_CSS and "#dc2626" in playground.PAGE_CSS)
+check("Gradio's error pop-ups are red too, and its warnings are left alone",
+      ".toast-body.error .toast-message-text" in playground.PAGE_CSS
+      and "warning" not in playground.PAGE_CSS and "info" not in playground.PAGE_CSS)
+check("a refused team is reported in red on the main screen",
+      all(is_red(m) and red("**Fix before starting:** ")[:-7] in m
+          for m in panel_messages.values()), panel_messages["empty team"])
+ready_line = fns["draw"](2, *rows(panel_team), "5")[1]
+check("a ready team's summary line is not red",
+      "**Team ready:**" in ready_line and not is_red(ready_line), ready_line)
+bad_check = fns["preflight"](2, *rows([panel_team[0], dict(panel_team[1], role="")]), "5")
+good_check = fns["preflight"](2, *rows(panel_team), "5")
+check("the model check shows a team problem in red and a passing check plainly",
+      is_red(bad_check) and red("**Fix the item above before starting.**") in bad_check
+      and "Ready to start" in good_check and not is_red(good_check), good_check[:80])
+no_key = preflight(PLATFORMS, "openrouter", "openrouter/free", env={}).render()
+with_key = preflight(PLATFORMS, "openrouter", "openrouter/free",
+                     env={"OPENROUTER_API_KEY": "test-key-not-real"}).render()
+check("a failed preflight item and its closing line are red; passing items are not",
+      red("**Fix the items above before starting.**") in no_key
+      and all(is_red(line) == ("Needs attention" in line)
+              for line in no_key.splitlines() if line.startswith("- "))
+      and any(is_red(line) for line in no_key.splitlines() if line.startswith("- "))
+      and not is_red(with_key), no_key)
+chat = playground.to_chat_messages(
+    [("System", "Narrator unavailable: the provider refused the call."),
+     ("System", "Could not suggest next moves: the provider refused the call."),
+     ("System", "Turn limit reached (5 turns)."),
+     ("System", "Run paused by the human supervisor."),
+     ("Narrator", "Narrator unavailable: quoted by the narrator, not a failure note."),
+     ("Expert Assistant", "Here is the result.")], "Expert Assistant")
+check("failure notes in the session chat are red; status notes and agent turns are not",
+      [is_red(m["content"]) for m in chat] == [True, True, False, False, False, False])
+check("the red wording is the same text as before",
+      "Narrator unavailable: the provider refused the call." in chat[0]["content"]
+      and chat[2]["content"] == "**System**\n\nTurn limit reached (5 turns).")
+
+# --------------------------------------------------------------------------
+print("Feature 1j: the page background is a local photo the app serves itself")
+photo = playground.BACKGROUND_FILE
+check("the photo is in the repo at demo/assets/background.jpg, a JPEG of a sensible size",
+      photo == Path(playground.__file__).resolve().parent / "assets" / "background.jpg"
+      and photo.is_file() and photo.read_bytes()[:3] == bytes([0xFF, 0xD8, 0xFF])
+      and 50_000 < photo.stat().st_size < 1_000_000, f"{photo.stat().st_size} bytes")
+check("the CSS points at the local file through Gradio's file route, with no outside URL",
+      f"url('/gradio_api/file={photo.as_posix()}')" in playground.PAGE_CSS
+      and "http://" not in playground.PAGE_CSS and "https://" not in playground.PAGE_CSS)
+check("Gradio is allowed to serve the assets folder, and only that folder",
+      playground.ALLOWED_PATHS == [str(photo.parent)])
+check("the photo sits under a dark overlay and the content keeps a solid surface",
+      "body, gradio-app {background: linear-gradient(rgba(15, 23, 42" in playground.PAGE_CSS
+      and ".gradio-container {background: var(--body-background-fill) !important"
+      in playground.PAGE_CSS)
+check("the earlier styling is still in the page CSS",
+      "footer {display: none !important}" in playground.PAGE_CSS
+      and "max-width: 1040px" in playground.PAGE_CSS and ".pg-error" in playground.PAGE_CSS
+      and ".toast-body.error .toast-message-text" in playground.PAGE_CSS
+      and ".eval-table" in playground.PAGE_CSS)
+
+# --------------------------------------------------------------------------
+print("Feature 1k: a click outside the open sidebar closes it")
+import inspect  # noqa: E402
+
+script = playground.SIDEBAR_JS
+check("the page script listens for clicks on the whole document, once",
+      script.strip().startswith("() => {") and "window.__sidebarOutsideClick" in script
+      and 'document.addEventListener("click"' in script and script.count("addEventListener") == 1)
+check("it acts only when the sidebar is open and the click is outside it",
+      'document.querySelector(".sidebar.open")' in script
+      and 'if (event.target.closest(".sidebar")) { return; }' in script)
+check("it closes the sidebar through the sidebar's own toggle button",
+      'sidebar.querySelector(".toggle-button")' in script and "toggle.click()" in script)
+check("the app is launched with that script, and still with its CSS and photo folder",
+      "css=PAGE_CSS, js=PAGE_JS, allowed_paths=ALLOWED_PATHS"
+      in inspect.getsource(playground.main)
+      and playground.SIDEBAR_JS.strip() in playground.PAGE_JS)
+check("the app has one sidebar, at the top level, outside both tabs",
+      [type(b.parent).__name__ for b in blocks if type(b).__name__ == "Sidebar"] == ["Blocks"])
+
+# --------------------------------------------------------------------------
+print()
+if FAILURES:
+    print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")
+    sys.exit(1)
+print("RESULT: all checks passed")

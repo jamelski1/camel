@@ -333,6 +333,7 @@ def run_persistence_benchmark(n_sessions: int = 50, n_turns: int = 20) -> dict:
             "mode": "guided" if i % 2 else "auto",
             "concise": bool(i % 2),
             "turn": n_turns,
+            "max_turns": 4 + i % 9,
             "status": "done" if i % 4 == 0 else "in_progress",
         }
         sid = store.create_session(
@@ -344,6 +345,7 @@ def run_persistence_benchmark(n_sessions: int = 50, n_turns: int = 20) -> dict:
             model_name=fields["model_name"],
             mode=fields["mode"],
             concise=fields["concise"],
+            max_turns=fields["max_turns"],
         )
         messages = []
         for t in range(1, n_turns + 1):

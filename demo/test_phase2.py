@@ -9,7 +9,8 @@ Phase 2 report's evidence table is built from:
   fields come back exactly, plus the restore time.
   Enhancement 2 (progress and termination controls): a scripted transcript in
   which the assistant repeats itself, and the turn at which the monitor flags
-  the repetition and the stall; the configurable turn limit and pause/resume.
+  the repetition and the stall; the configurable turn limit (on an unpaused
+  run); and pause/resume on a live run, with a turn taken after the resume.
   Enhancement 3 (model configuration and error recovery): preflight catching
   bad configurations before a run starts, and retry recovering from simulated
   transient provider failures while failing fast on a rejected key.
@@ -197,9 +198,40 @@ pg3.start("Plan a weekend in Montreal", "Travel Planner", "Student",
 pg3.run_turns(5)
 check("turn limit stops the run", pg3.turn == 2 and
       pg3.terminated.startswith("Turn limit"), f"turn {pg3.turn}, {pg3.terminated!r}")
-pg3.set_paused(True)
-check("paused run makes no progress", pg3.run_turns(1) == [] and pg3.turn == 2)
-pg3.set_paused(False)
+check("a run stopped by the turn limit takes no further turn",
+      pg3.run_turns(1) == [] and pg3.turn == 2 and not pg3.paused)
+
+# Pause and resume, on a live run: a generous limit, so the run is neither
+# done nor stopped when it is paused, and a turn is run after the resume.
+pg4 = Playground(db_path=str(db))
+pg4.start("Plan a weekend in Montreal", "Travel Planner", "Student",
+          None, None, True, False, max_turns=10)
+pg4.run_turns(1)
+check("the run is live before the pause: one turn taken, not done, not stopped",
+      pg4.turn == 1 and not pg4.done and not pg4.terminated and not pg4.paused,
+      f"turn {pg4.turn}, terminated {pg4.terminated!r}")
+pg4.set_paused(True)
+paused_at, entries_at_pause = pg4.turn, len(pg4.transcript)
+held = pg4.run_turns(1)
+check("a paused live run takes no turn: nothing returned, turn count unchanged",
+      held == [] and pg4.turn == paused_at and len(pg4.transcript) == entries_at_pause
+      and pg4.paused and not pg4.terminated,
+      f"turn {pg4.turn}, {len(held)} new entries")
+pg4.set_paused(False)
+entries_at_resume = len(pg4.transcript)
+after = pg4.run_turns(1)
+speakers_after = [who for who, _text in after]
+check("after resume the next turn runs: the turn count advances",
+      not pg4.paused and pg4.turn == paused_at + 1, f"turn {paused_at} -> {pg4.turn}")
+check("after resume both agents speak and their messages join the transcript",
+      "Student" in speakers_after and "Travel Planner" in speakers_after
+      and len(pg4.transcript) == entries_at_resume + len(after)
+      and pg4.transcript[-len(after):] == after,
+      f"{len(after)} new entries from {speakers_after}")
+check("the pause and the resume are both noted in the transcript, in order",
+      [text for who, text in pg4.transcript if who == "System" and "human supervisor" in text]
+      == ["Run paused by the human supervisor.", "Run resumed by the human supervisor."])
+pause_held_turn, resumed_turn = paused_at, pg4.turn
 
 # --------------------------------------------------------------------------
 print()
@@ -209,7 +241,10 @@ print(f"  E1 fields restored on reopen: {matched}/{len(RESTORED_FIELDS)} "
 print(f"  E1 restore time: {restore_seconds:.3f} s for a {len(transcript_before)}-entry transcript")
 print(f"  E2 scripted stall: repetition flagged at turn 2, stall flagged at turn "
       f"{first_stall_turn} (baseline: never detected)")
-print(f"  E2 turn limit: run stopped at 2 of 2 turns; pause held the run at turn 2")
+print("  E2 turn limit: an unpaused run stopped at 2 of 2 turns")
+print(f"  E2 pause/resume: on a live run with a 10-turn limit, pause held the run at turn "
+      f"{pause_held_turn}; after resume it ran turn {resumed_turn} "
+      f"({len(after)} new transcript entries)")
 print(f"  E3 preflight: {caught}/{bad_total} bad configurations caught before start; "
       f"{passed}/{good_total} good configurations passed")
 print(f"  E3 retry: {recovered}/{len(scenarios)} simulated transient failures recovered; "
