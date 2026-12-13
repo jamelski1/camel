@@ -34,6 +34,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Offline by construction: no provider key reaches these checks, whether it
+# sits in the shell or in a .env file (CAMEL loads one when it is imported,
+# and a variable that is already set, even to nothing, is not overridden).
+# The names are the key variables of the PLATFORMS table, plus its defaults.
+for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+              "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"):
+    os.environ[_name] = ""
+
 import evaluation  # noqa: E402
 import playground  # noqa: E402
 from evaluation import (CORE_TEAM, ORCHESTRATED_TEAM, OUTCOMES, RunConfig, aggregate,  # noqa: E402
@@ -336,6 +344,15 @@ check("a session saves and returns its comparison tag; all_sessions is newest fi
 
 # --------------------------------------------------------------------------
 print("Evaluation f: the comparison runner on the offline stub")
+import io  # noqa: E402
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(stream=io.StringIO("OPENROUTER_API_KEY=sk-or-v1-FAKEFAKE-not-a-real-key\n"))
+check("no provider key reaches the suite, from the shell or from a .env file",
+      not any((os.environ.get(var) or "").strip() for var, _default in PLATFORMS.values() if var)
+      and os.environ.get("OPENROUTER_API_KEY") == "")
+os.environ["OPENROUTER_API_KEY"] = ""     # whatever the check found, nothing below may hold a key
 KNOWN = known_models(PLATFORMS, env={})
 TASK = ("Write a short report on the causes of the 1929 stock market crash, "
         "with dates and figures")

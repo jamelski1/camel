@@ -391,6 +391,11 @@ class Playground:
     # run, and what checking the deliverable found (see correctness.py).
     checks: dict = field(default_factory=dict)
     check_results: dict = field(default_factory=dict)
+    # Set when the user leaves this session while a step is still in flight
+    # (New session, Open selected, or Delete on the open session). From then
+    # on the step stops at its next checkpoint, a reply still on its way is
+    # discarded, and nothing more is saved or drawn for this session.
+    abandoned: bool = False
 
     def __setattr__(self, name, value):
         # `busy` is the one place the app says what is in flight. Whenever it
@@ -584,6 +589,8 @@ class Playground:
         """One agent's move. Appends what happened to `entries`; returns
         False when the run must stop here (the agent terminated, or the lead
         declared the task done)."""
+        if self.abandoned:
+            return False
         agent = self.session.agents[spec.name]
         prompt = self._prompt_for(spec.name)
         # While this agent's model call is in flight, the activity names it.
@@ -593,6 +600,8 @@ class Playground:
             response = self._call(lambda: agent.step(prompt))
         finally:
             self.busy = before
+        if self.abandoned:
+            return False        # the user left while this reply was on its way
         self.session.inbox[spec.name] = []
         if response.terminated or not response.msgs:
             reasons = (response.info or {}).get("termination_reasons")
@@ -618,7 +627,7 @@ class Playground:
         new: list[tuple[str, str]] = []
         try:
             for _ in range(int(n)):
-                if self.paused:
+                if self.paused or self.abandoned:
                     break
                 if self.turn >= self.max_turns:
                     self.terminated = f"Turn limit reached ({self.max_turns} turns)"
@@ -768,7 +777,7 @@ class Playground:
         return SessionStore(self._db_path())
 
     def _save_new_session(self) -> None:
-        store = self._store()
+        store = None if self.abandoned else self._store()
         if store is None:
             return
         try:
@@ -784,7 +793,10 @@ class Playground:
 
     def _record(self, entries: list) -> None:
         """Append entries to the transcript and, write-through, to the store,
-        so the saved session on disk is always the current one."""
+        so the saved session on disk is always the current one. Once the
+        user has left the session (see `abandoned`) nothing more is added."""
+        if self.abandoned:
+            return
         self.transcript.extend(entries)
         if self.session_id is None:
             return
@@ -843,14 +855,19 @@ class Playground:
         model (the first agent's), holding the given instructions."""
         def ask(prompt: str) -> str:
             agent = ChatAgent(system_message=system, model=self.model)
-            return reply_text(self._call(lambda: agent.step(prompt)))
+            try:
+                return reply_text(self._call(lambda: agent.step(prompt)))
+            except Exception as exc:
+                # This text is shown on the Correctness panel and saved with
+                # the session: never with a key the provider quoted back.
+                raise RuntimeError(mask_secrets(exc)) from None
         return ask
 
     def _on_stub(self) -> bool:
         return bool(self.team) and self.team[0].model == STUB_MODEL
 
     def _save_correctness(self) -> None:
-        if self.session_id is None:
+        if self.session_id is None or self.abandoned:
             return
         store = self._store()
         if store is None:
@@ -898,7 +915,7 @@ class Playground:
             self.check_results = dict(results=[dict(
                 name=c.get("name", ""), kind=c.get("kind", ""), status=correctness.FAILED,
                 expected=correctness.expected_text(c), found="not evaluated", evidence="",
-                reason=f"The checks could not be run: {exc}")
+                reason=f"The checks could not be run: {mask_secrets(exc)}")
                 for c in self.checks["checks"]], author="", checked_at="")
         return self.check_results
 
@@ -1357,7 +1374,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         strip = (
             f"**Goal:** {goal}\n\n"
             f"**Team:** {team} &nbsp;·&nbsp; "
-            f"Turn {pg.turn} &nbsp;·&nbsp; {badge} &nbsp;·&nbsp; <small>{pg.mode}</small>"
+            f"Turn {pg.turn} &nbsp;·&nbsp; {badge} &nbsp;·&nbsp; <small>{literal(pg.mode)}</small>"
         )
         if pg.specified_task and pg.specified_task != pg.task_original:
             strip += f"\n\n**You asked:** {literal(pg.task_original)}"
@@ -1437,11 +1454,29 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
 
     def settle(pg, steps):
         """Run a handler's steps. However they end (finished, failed, or cut
-        off), nothing is left marked as in flight afterwards."""
+        off), nothing is left marked as in flight afterwards. If the user
+        leaves the session while they run (New session, Open selected, or
+        Delete), the steps end at their next screen update and that update
+        is not sent: the page now shows something else, and the state must
+        stay the session the user moved to."""
         try:
-            yield from steps
+            for update in steps:
+                if pg.abandoned:
+                    steps.close()
+                    return
+                yield update
+        except Exception:
+            if not pg.abandoned:
+                raise
         finally:
             pg.busy = ""
+
+    def leave(pg):
+        """The user is moving off this session. A step still in flight for it
+        (a run, a guided turn, the setup) stops at its next checkpoint and
+        saves nothing more; see Playground.abandoned and settle()."""
+        if isinstance(pg, Playground):
+            pg.abandoned = True
 
     def on_tick(pg):
         """The page asks every few seconds what this run is really doing."""
@@ -1608,6 +1643,8 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
 
     def on_start(pg, task, agents, specify, concise, max_turns,
                  agent_mode=False, progress=gr.Progress()):
+        if pg.abandoned:
+            pg = Playground()       # a session that was left is never reused
         yield from settle(pg, start_steps(pg, task, agents, specify, concise, max_turns,
                                           agent_mode, progress))
 
@@ -1805,13 +1842,15 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         for pg_, st, ch, *cs in guided(pg, text, progress):
             yield (pg_, st, ch, "", *cs)
 
-    def on_reset():
+    def on_reset(pg=None):
         """Fresh Playground and a cleared task. The team panel is left as it
-        is, so the next session can reuse or adjust the same team."""
+        is, so the next session can reuse or adjust the same team. `pg` is
+        the session being left: a step still in flight for it stops there."""
+        leave(pg)
         return (Playground(), gr.update(visible=True), gr.update(visible=False), "", [],
                 "", "", *hidden_cards)
 
-    def on_new_session():
+    def on_new_session(pg=None):
         """The sidebar's New session button: the same fresh start as the session
         screen's own button, plus clearing the sidebar selection. It also closes
         the sidebar and leaves a toast: on a phone the sidebar is a drawer lying
@@ -1821,8 +1860,8 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         # The list update must carry the choices as well as the cleared
         # selection: a bare value update made the frontend drop the choices,
         # and the saved list rendered empty until the app was restarted.
-        return (*on_reset(), gr.update(choices=saved_choices(), value=None),
-                gr.update(open=False))
+        listed = gr.update(choices=saved_choices(), value=None)
+        return (*on_reset(pg), listed, gr.update(open=False))
 
     # ----- Phase 2 handlers: preflight, saved sessions, pause/resume -----------
     db_path = str(Path(os.getenv("PLAYGROUND_DB", ROOT / "data" / "sessions.db")))
@@ -1894,9 +1933,14 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         pg2.transcript.append(("System", f"Session #{int(session_id)} reopened from its "
                                          "saved history. The task, team configuration, "
                                          "transcript, and max turns were restored."))
+        # The session being left: a run still in flight for it stops here,
+        # so it cannot write over the page that now shows the reopened one.
+        leave(pg)
         yield (*screen(pg2), gr.update(open=False))
         if not (pg2.done or pg2.terminated):
             refresh_cards(pg2)
+            if pg2.abandoned:
+                return
             yield (*screen(pg2, cards_of(pg2)), gr.update(open=False))
 
     def on_delete(pg, session_id):
@@ -1918,7 +1962,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         gr.Info(f"Session #{sid} deleted.")
         refreshed = gr.update(choices=saved_choices(), value=None)
         if pg.session_id == sid:
-            return (*on_reset(), refreshed, gr.update(open=False))
+            return (*on_reset(pg), refreshed, gr.update(open=False))
         # The view did not change, so leave the panel open: the user can see
         # the entry is gone and act on another session without reopening it.
         return (*keep, refreshed, gr.update())
@@ -2028,7 +2072,9 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
                *compare(metrics, a, b))
 
 
-    with gr.Blocks(title="CAMEL Playground") as ui:
+    # No usage statistics go to Gradio: a local stub run makes no outbound
+    # call of its own (the hosted copy already set the same switch).
+    with gr.Blocks(title="CAMEL Playground", analytics_enabled=False) as ui:
         state = gr.State(Playground())
         team_n = gr.State(len(default_rows))      # how many panel rows are in use
         team_state = gr.State([])                 # the team Start was pressed with
@@ -2286,9 +2332,9 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
                     show_progress_on=[chat]).then(
             on_refresh, None, [side_sessions])
         reset_outputs = [state, setup, session, status, chat, session_diagram, task, c1, c2, c3]
-        reset_event = reset_btn.click(on_reset, None, reset_outputs, api_name="reset")
+        reset_event = reset_btn.click(on_reset, [state], reset_outputs, api_name="reset")
         reset_event.then(on_refresh, None, [side_sessions])
-        new_event = new_btn.click(on_new_session, None,
+        new_event = new_btn.click(on_new_session, [state],
                                   reset_outputs + [side_sessions, side_bar],
                                   api_name="new_session")
         new_event.then(on_refresh, None, [side_sessions])

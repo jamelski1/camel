@@ -45,15 +45,30 @@ def declares_done(text) -> bool:
     after the end of a sentence or clause; trailing punctuation and Markdown
     marks aside), or stands alone on a line. A message that only uses the
     token inside a sentence ("I will reply CAMEL_TASK_DONE once you deliver",
-    "then I will say CAMEL_TASK_DONE.") does not."""
-    trim = " \t\r\n.!*_`\"')]"
+    "then I will say CAMEL_TASK_DONE.") does not.
+
+    Two forms models also write count as the marker: the token in angle
+    brackets (<CAMEL_TASK_DONE>, CAMEL's own spelling of it), and the token
+    opening a line as a sentence of its own with a closing remark after it
+    ("CAMEL_TASK_DONE. Thank you!", "CAMEL_TASK_DONE - the task is complete")."""
+    trim = " \t\r\n.!*_`\"')]>"
+    opening = " \t*_`\"'([#>-<"
     text = text if isinstance(text, str) else ""
-    if any(line.strip(trim + "([#>-") == DONE_TOKEN for line in text.splitlines()):
-        return True
+    for line in text.splitlines():
+        if line.strip(trim + opening) == DONE_TOKEN:
+            return True
+        start = line.lstrip(opening)
+        if start.startswith(DONE_TOKEN):
+            rest = start[len(DONE_TOKEN):].lstrip("*_`\"')]>")
+            after = rest.lstrip()
+            if ((rest[:1] in (".", "!") and not rest.lstrip(".!")[:1].strip())
+                    or after[:1] in ("\u2013", "\u2014")
+                    or (after[:1] == "-" and not after[1:2].strip())):
+                return True
     closing = text.rstrip(trim)
     if not closing.endswith(DONE_TOKEN):
         return False
-    before = closing[:-len(DONE_TOKEN)].rstrip(" \t*_`\"'(")
+    before = closing[:-len(DONE_TOKEN)].rstrip(" \t*_`\"'(<")
     return not before or before[-1] in ".!?:;,-\u2013\u2014)]\n"
 
 # Speaker labels the transcript already uses for non-agents.

@@ -26,6 +26,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Offline by construction: no provider key reaches these checks, whether it
+# sits in the shell or in a .env file (CAMEL loads one when it is imported,
+# and a variable that is already set, even to nothing, is not overridden).
+# The names are the key variables of the PLATFORMS table, plus its defaults.
+for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+              "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"):
+    os.environ[_name] = ""
+
 import activity  # noqa: E402
 from activity import (DONE, FAILED, IDLE, NONE, PAUSED, STALL_SECONDS, STOPPED, VERBS,  # noqa: E402
                       VERB_SECONDS, WORKING, agent_replying, describe, format_elapsed,

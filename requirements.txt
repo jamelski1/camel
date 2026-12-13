@@ -3,6 +3,8 @@
 # installed from PyPI instead of from source, plus what the Playground, the
 # offline test suites and the notebooks need. Python 3.10 or 3.11.
 # The hosted Playground on Render uses requirements-render.txt.
+# For the exact environment the suites were verified on, add the constraints:
+#   pip install -r requirements.txt -c constraints.txt
 camel-ai==0.2.91a7
 python-dotenv==1.2.4
 gradio==6.30.0          # demo/playground.py, the test suites, the notebook's Playground cell

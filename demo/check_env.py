@@ -19,6 +19,31 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def camel_commit(folder: Path) -> str:
+    """The short commit of the CAMEL checkout in `folder`. Git is asked only
+    when the folder is a checkout of its own (it then holds a .git entry):
+    in an empty camel/ folder, left by a clone made without submodules, git
+    would answer for the outer repository and this repo's commit would be
+    printed as if it were CAMEL's."""
+    if not (folder / ".git").exists():
+        return "not available (camel/ submodule not checked out; CAMEL came from pip)"
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(folder), "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return "unknown (git could not read camel/)"
+
+
+def real_key(value) -> bool:
+    """Whether a key variable holds a key: not empty, and not the placeholder
+    text of an example file."""
+    value = (value or "").strip()
+    return bool(value) and "your-key" not in value.lower()
+
+
 def main() -> int:
     load_dotenv(ROOT / ".env")
 
@@ -36,15 +61,7 @@ def main() -> int:
     print(f"CAMEL version : {camel.__version__}")
     print(f"CAMEL path    : {Path(camel.__file__).parent}")
 
-    try:
-        commit = subprocess.check_output(
-            ["git", "-C", str(ROOT / "camel"), "rev-parse", "--short", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        commit = "unknown (not a git checkout)"
-    print(f"CAMEL commit  : {commit}")
+    print(f"CAMEL commit  : {camel_commit(ROOT / 'camel')}")
 
     # Which platform the demos will use (MODEL_PLATFORM in .env, default openai)
     # and whether its key is present. Table kept in sync with role_playing_demo.py.
@@ -56,7 +73,7 @@ def main() -> int:
     }
     chosen = (os.getenv("MODEL_PLATFORM") or "openai").lower()
     key_var = key_vars.get(chosen, f"{chosen.upper()}_API_KEY")
-    key_present = key_var is None or bool(os.getenv(key_var, "").strip())
+    key_present = key_var is None or real_key(os.getenv(key_var, ""))
     print(f"Platform      : {chosen}  (MODEL_PLATFORM in .env; default openai)")
     print(f"Key           : {key_var or 'none needed'}: "
           f"{'set' if key_present else 'NOT SET'}")

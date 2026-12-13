@@ -88,13 +88,36 @@ def model_settings(platform: str, model_name: str) -> dict:
     return {} if limit is None else {"max_tokens": int(limit)}
 
 
+# Ollama is the one provider that runs on the user's own machine and needs no
+# key. Its address is always passed explicitly: left to itself, CAMEL tries
+# to start a server and, when that fails, builds a client with no address at
+# all, which would send the conversation to OpenAI's endpoint instead.
+OLLAMA_URL = "http://localhost:11434/v1"
+LOCAL_ON_HOST = ("Ollama runs on your own computer, and this hosted copy has no local "
+                 "model server. Choose another model, or run the Playground locally.")
+
+
+def local_blocked(platform: str, env: dict | None = None) -> bool:
+    """Whether `platform` is the local provider on a copy that cannot reach
+    one: a hosted copy (the host sets PORT) that was not given the local
+    server's address (OLLAMA_BASE_URL)."""
+    env = os.environ if env is None else env
+    return ((platform or "").lower() == "ollama" and bool(env.get("PORT"))
+            and not (env.get("OLLAMA_BASE_URL") or "").strip())
+
+
 def build_model(create, platform: str, model_name: str):
     """Build a model with the Playground's settings. `create` is the factory
     (CAMEL's ModelFactory.create); every model the app calls is built here,
     so the cap reaches chat turns, the Narrator, sharpening, the orchestrator,
     and the setup check alike."""
+    extra = {}
+    if (platform or "").lower() == "ollama":
+        if local_blocked(platform):
+            raise ValueError(LOCAL_ON_HOST)
+        extra["url"] = (os.environ.get("OLLAMA_BASE_URL") or "").strip() or OLLAMA_URL
     return create(model_platform=platform, model_type=model_name,
-                  model_config_dict=model_settings(platform, model_name))
+                  model_config_dict=model_settings(platform, model_name), **extra)
 
 
 def classify_error(exc: Exception) -> str:
@@ -212,7 +235,7 @@ def known_models(platforms: dict, env: dict | None = None,
 
     def add(platform: str, model_name: str) -> None:
         platform = (platform or "").lower()
-        if not platform or not model_name:
+        if not platform or not model_name or local_blocked(platform, env):
             return
         key = model_key(platform, model_name)
         if key not in out:
@@ -297,6 +320,8 @@ def preflight(platforms: dict, platform: str | None, model_name: str | None,
     if key_var is None:
         result.checks.append(Check(
             "API key", True, "This provider needs no API key (local model)."))
+        if local_blocked(platform, env):
+            result.checks.append(Check("Local model", False, LOCAL_ON_HOST))
     else:
         present = bool((env.get(key_var) or "").strip())
         result.checks.append(Check(

@@ -37,6 +37,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Offline by construction: no provider key reaches these checks, whether it
+# sits in the shell or in a .env file (CAMEL loads one when it is imported,
+# and a variable that is already set, even to nothing, is not overridden).
+# The names are the key variables of the PLATFORMS table, plus its defaults.
+for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+              "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"):
+    os.environ[_name] = ""
+
 from camel.models.stub_model import StubModel  # noqa: E402
 from camel.types import ModelType  # noqa: E402
 
@@ -198,7 +206,23 @@ try:
     check("the request it sends asks for 4096 tokens, not the model's maximum",
           sent.get("max_tokens") == 4096 and sent.get("model") == "openai/gpt-6.2-sol",
           str({k: v for k, v in sent.items() if k != "messages"}))
+    from camel.utils import BaseTokenCounter  # noqa: E402
     from orchestrator import chat_agent_ask  # noqa: E402
+
+    class _LocalCounter(BaseTokenCounter):
+        """Counts by words. The model's own counter fetches a tokenizer file
+        from the internet the first time it is used; this check is offline."""
+
+        def count_tokens_from_messages(self, messages):
+            return sum(len(str(m.get("content", "")).split()) for m in messages)
+
+        def encode(self, text):
+            return list(range(len(str(text).split())))
+
+        def decode(self, token_ids):
+            return ""
+
+    gpt._token_counter = _LocalCounter()
     sent.clear()
     try:
         chat_agent_ask(gpt)("Task: plan a trip")
@@ -1172,6 +1196,190 @@ check("the note is raised after Add, Remove and Suggest, and when any agent's mo
       len(model_box_ids) == MAX_AGENTS and model_box_ids <= stale_model_targets
       and len([f for f in stale_events if getattr(f, "trigger_after", None) is not None]) == MAX_AGENTS + 2,
       f"{len(stale_events)} events")
+
+# --------------------------------------------------------------------------
+print("Audit fixes: a run stops when the user leaves its session")
+
+
+def saved_count(pg):
+    return len(saved_row(pg)["messages"])
+
+
+left = fresh(6)
+gen = fns["runall"](left)
+next(gen), next(gen)                      # the first turn has run and is on screen
+count = left_count = saved_count(left)
+out = fns["new_session"](left)
+check("New session hands the page a fresh session and marks the old one as left",
+      isinstance(out[0], Playground) and out[0] is not left and out[0].session is None
+      and left.abandoned and not out[0].abandoned)
+rest = list(gen)
+check("the run that was going sends the page nothing more and saves nothing more",
+      rest == [] and saved_count(left) == count and left.busy == ""
+      and saved_row(left)["status"] == "in_progress",
+      f"{len(rest)} updates, {saved_count(left)} messages (was {count})")
+check("... and it takes no further turn, whoever asks",
+      left.run_turns(3) == [] and left.turn == 1 and saved_count(left) == count)
+reset_out = fns["reset"](fresh(2))
+check("the session screen's own New session button does the same",
+      isinstance(reset_out[0], Playground) and reset_out[0].session is None)
+
+flying = fresh(6)
+flying.run_turns(1)
+count = saved_count(flying)
+
+
+def leaves_mid_reply(prompt):
+    flying.abandoned = True               # New session is pressed while this reply is on its way
+    return types.SimpleNamespace(terminated=False, info={},
+                                 msgs=[types.SimpleNamespace(content="A late reply.")])
+
+
+flying.session.agents[flying.team[0].name].step = leaves_mid_reply
+late = flying.run_turns(1)
+check("a reply that arrives after the user left is discarded, not saved",
+      saved_count(flying) == count and "A late reply." not in str(flying.transcript)
+      and flying.turn == 1 and saved_row(flying)["status"] == "in_progress", str(late))
+
+walked = Playground(db_path=str(db))
+walked.abandoned = True
+_s = _Store(str(db)); sessions_before = len(_s.all_sessions(500)); _s.close()
+walked.start("Describe Mars.", team=PAIR, max_turns=2, specify=False, known=KNOWN)
+_s = _Store(str(db)); sessions_after = len(_s.all_sessions(500)); _s.close()
+check("a setup the user walked away from saves no session",
+      walked.session_id is None and sessions_after == sessions_before)
+
+other, running = fresh(2), fresh(6)
+gen = fns["runall"](running)
+next(gen), next(gen)
+count = saved_count(running)
+opened = list(fns["reopen"](running, other.session_id))
+check("Open selected mid-run shows the session that was opened and leaves the running one",
+      opened[-1][0].session_id == other.session_id and opened[-1][0] is not running
+      and running.abandoned and not opened[-1][0].abandoned)
+check("the run left behind cannot flip the page back, and saves nothing more",
+      list(gen) == [] and saved_count(running) == count)
+
+staying = fresh(3)
+gen = fns["runall"](staying)
+next(gen)
+list(fns["reopen"](staying, None))        # Open pressed with nothing picked: the view is kept
+finished = list(gen)
+check("pressing Open with nothing picked does not stop the run in flight",
+      not staying.abandoned and finished and staying.turn == 3
+      and saved_row(staying)["status"] == "stopped", f"turn {staying.turn}")
+
+doomed = fresh(6)
+gen = fns["runall"](doomed)
+next(gen), next(gen)
+deleted_out = fns["delete_session"](doomed, doomed.session_id)
+check("deleting the open session mid-run ends its run quietly, with a fresh setup",
+      doomed.abandoned and list(gen) == [] and deleted_out[0] is not doomed
+      and deleted_out[0].session is None and saved_row(doomed) is None)
+bystander, keeper = fresh(2), fresh(3)
+gen = fns["runall"](keeper)
+next(gen)
+fns["delete_session"](keeper, bystander.session_id)
+check("deleting another session leaves the run in flight alone",
+      not keeper.abandoned and list(gen) and keeper.turn == 3 and saved_row(bystander) is None)
+
+restart = list(fns["start"](left, "Describe Venus.", PAIR, False, True, "2", False))
+check("Start never reuses a session that was left: it begins a fresh one",
+      restart[-1][0] is not left and not restart[-1][0].abandoned
+      and restart[-1][0].session_id not in (None, left.session_id)
+      and saved_row(restart[-1][0])["task_original"] == "Describe Venus."
+      and saved_count(left) == left_count and left.turn == 1)
+leaving = {getattr(f, "api_name", None): [type(c).__name__ for c in getattr(f, "inputs", [])]
+           for f in all_events}
+check("both New session buttons tell the app which session is being left",
+      leaving.get("reset") == ["State"] and leaving.get("new_session") == ["State"],
+      str({k: leaving.get(k) for k in ("reset", "new_session")}))
+
+# --------------------------------------------------------------------------
+print("Audit fixes: the done marker's other spellings, names in the strip, small scripts")
+from evaluation import outcome_of  # noqa: E402
+from team_config import declares_done  # noqa: E402
+
+check("the done marker in angle brackets, CAMEL's own spelling of it, is recognised",
+      declares_done("<CAMEL_TASK_DONE>") and declares_done("**<CAMEL_TASK_DONE>**")
+      and declares_done("The brief is complete. <CAMEL_TASK_DONE>")
+      and outcome_of("in_progress", [("Task Owner", "Thanks. <CAMEL_TASK_DONE>")], "Task Owner")[0] == "done")
+check("the marker opening a line, with a closing remark after it, is recognised",
+      declares_done("CAMEL_TASK_DONE. Thank you for the thorough brief!")
+      and declares_done("CAMEL_TASK_DONE - the task is complete.")
+      and declares_done("Thanks for the revision.\nCAMEL_TASK_DONE! Great work."))
+check("a mention is still not a declaration, in either spelling",
+      not declares_done("I will say <CAMEL_TASK_DONE> once you have delivered. Please begin.")
+      and not declares_done("Then I will say <CAMEL_TASK_DONE>.")
+      and not declares_done("CAMEL_TASK_DONE will follow once the brief is complete.")
+      and not declares_done("CAMEL_TASK_DONE once you finish, please.")
+      and not declares_done("CAMEL_TASK_DONE_NOW. Thanks.")
+      and not declares_done("CAMEL_TASK_DONE.md is the file to write next.")
+      and not declares_done("CAMEL_TASK_DONE-style endings are not needed yet."))
+
+mixed = fresh(2)
+mixed.mode = ("Mixed models: Task Owner: STUB MODEL; <img src=x onerror=alert(1)>"
+              "<b>Bold Expert</b>: openrouter/free via openrouter")
+strip = str(fns["activity"](mixed))
+check("an agent's name in the strip's Mixed models line is shown as text, not as markup",
+      "Mixed models" in strip and "<img" not in strip and "<b>Bold" not in strip
+      and "&lt;img src=x" in strip and "&lt;b>Bold Expert" in strip)
+check("the app sends Gradio no usage statistics", ui.analytics_enabled is False)
+
+import check_env  # noqa: E402
+
+here = Path(__file__).resolve().parent
+submodule = here.parent / "camel"
+commit = check_env.camel_commit(submodule)
+check("check_env names CAMEL's commit only for a real checkout of the submodule",
+      check_env.camel_commit(here).startswith("not available")       # a plain folder inside this repo
+      and ((submodule / ".git").exists() and len(commit) >= 7 and all(c in "0123456789abcdef" for c in commit)
+           or commit.startswith("not available")), commit)
+check("a placeholder from an example file is not reported as a key",
+      not check_env.real_key("sk-your-key-here") and not check_env.real_key("  ")
+      and check_env.real_key("abc123"))
+example = (here.parent / ".env.example").read_text(encoding="utf-8")
+check("the example .env sets nothing until a line is uncommented",
+      not [line for line in example.splitlines() if line.strip() and not line.lstrip().startswith("#")])
+import subprocess  # noqa: E402
+
+zero = subprocess.run([sys.executable, str(here / "role_playing_demo.py"), "--stub", "--turns", "0"],
+                      capture_output=True, text=True, timeout=600,
+                      env={**os.environ, "PYTHONUTF8": "1"})
+check("the stub demo with --turns 0 ends cleanly instead of crashing",
+      zero.returncode == 0 and "Finished after 0 turn(s)." in zero.stdout, zero.stderr[-200:])
+
+# --------------------------------------------------------------------------
+print("Audit fixes: Ollama is local only")
+ollama_built = {}
+model_config.build_model(lambda **kw: ollama_built.update(kw), "ollama", "llama3.1:8b")
+check("Ollama is always built with an explicit local address",
+      ollama_built.get("url") == model_config.OLLAMA_URL == "http://localhost:11434/v1"
+      and ollama_built["model_config_dict"] == {"max_tokens": 4096}, str(ollama_built))
+HOSTED = {"PORT": "10000"}
+OLLAMA_KEY = "ollama:llama3.1:8b"
+blocked = model_config.preflight(PLATFORMS, "ollama", "llama3.1:8b", env=HOSTED)
+check("a hosted copy with no local server does not offer Ollama, and preflight says why",
+      OLLAMA_KEY in known_models(PLATFORMS, env={})
+      and OLLAMA_KEY not in known_models(PLATFORMS, env=HOSTED)
+      and OLLAMA_KEY in known_models(PLATFORMS, env={**HOSTED, "OLLAMA_BASE_URL": "http://10.0.0.5:11434/v1"})
+      and not blocked.ok and model_config.LOCAL_ON_HOST in blocked.render()
+      and model_config.preflight(PLATFORMS, "ollama", "llama3.1:8b", env={}).ok)
+_saved_port = os.environ.get("PORT")
+os.environ["PORT"] = "10000"
+try:
+    try:
+        model_config.build_model(lambda **kw: None, "ollama", "llama3.1:8b")
+        refused = ""
+    except ValueError as exc:
+        refused = str(exc)
+finally:
+    if _saved_port is None:
+        os.environ.pop("PORT", None)
+    else:
+        os.environ["PORT"] = _saved_port
+check("... and it cannot be built there at all, so no prompt can go anywhere else",
+      refused == model_config.LOCAL_ON_HOST, refused)
 
 # --------------------------------------------------------------------------
 print()

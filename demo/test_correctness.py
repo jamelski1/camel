@@ -32,6 +32,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Offline by construction: no provider key reaches these checks, whether it
+# sits in the shell or in a .env file (CAMEL loads one when it is imported,
+# and a variable that is already set, even to nothing, is not overridden).
+# The names are the key variables of the PLATFORMS table, plus its defaults.
+for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+              "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"):
+    os.environ[_name] = ""
+
 import correctness  # noqa: E402
 from correctness import (COVERAGE, DEFAULT_TOLERANCE_PCT, FAILED, MAX_CHECKS, PASSED, VALUE,  # noqa: E402
                          check_coverage, check_value, convert, covers_element,
@@ -1044,6 +1052,45 @@ check("... and its canned replies fail the checks: no pass on Lorem Ipsum",
       default_total == len(mars["checks"]) and default_passed == 0
       and "Lorem Ipsum" not in str(fns["correctness_panel"](default_run)).split("Evidence")[0],
       f"{default_passed}/{default_total}")
+
+# --------------------------------------------------------------------------
+print("Audit fixes: key-shaped text in a test-maker or judge failure is hidden")
+from camel.agents import ChatAgent  # noqa: E402
+
+QUOTED_KEY = "sk-or-v1-FAKEFAKE0000000000000000000000000000"
+
+
+def quotes_key(self, prompt, *args, **kwargs):
+    raise RuntimeError("Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
+                       + QUOTED_KEY + ". You can find your key at the dashboard.'}}")
+
+
+_steps, leaky_run = started(turns="2")
+leaky_run.run_turns(1)
+leaky_run._on_stub = lambda: False        # as on a real model whose provider rejects the key
+real_step = ChatAgent.step
+ChatAgent.step = quotes_key
+try:
+    made = leaky_run.make_checks()
+    maker_panel = str(fns["correctness_panel"](leaky_run))
+    leaky_run.checks = correctness.make_checks(leaky_run.task_original, None, "task as typed")
+    judged = leaky_run.check_correctness()
+    judge_panel = str(fns["correctness_panel"](leaky_run))
+finally:
+    ChatAgent.step = real_step
+stored = SessionStore(os.environ["PLAYGROUND_DB"])
+leaky_row = stored.get_session(leaky_run.session_id)
+stored.close()
+check("a test-maker failure that quotes an API key is shown and saved with the key hidden",
+      made["checks"] == [] and "The test maker's model call failed" in made["note"]
+      and "sk-[hidden]" in made["note"] and "FAKEFAKE" not in made["note"]
+      and "FAKEFAKE" not in maker_panel, made["note"][:150])
+judge_reasons = [r["reason"] for r in judged.get("results", []) if "judge's model call failed" in r["reason"]]
+check("a judge failure that quotes an API key is shown and saved with the key hidden",
+      judge_reasons and all("sk-[hidden]" in r and "FAKEFAKE" not in r for r in judge_reasons)
+      and "FAKEFAKE" not in judge_panel
+      and "FAKEFAKE" not in str(leaky_row["correctness_checks"]) + str(leaky_row["correctness_results"]),
+      judge_reasons[0][:150] if judge_reasons else "no judge failure recorded")
 
 # --------------------------------------------------------------------------
 print()

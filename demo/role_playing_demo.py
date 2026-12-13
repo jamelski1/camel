@@ -125,6 +125,7 @@ def main() -> None:
     print(Fore.RED + f"Final task prompt:\n{session.task_prompt}\n")
 
     input_msg = session.init_chat()
+    n = 0       # turns taken; stays 0 when --turns is 0 or less
     for n in range(1, args.turns + 1):
         assistant_response, user_response = session.step(input_msg)
 

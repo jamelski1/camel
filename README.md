@@ -33,13 +33,17 @@ upstream files into our own history.
 
 ## Phase 3 quick start
 
-Everything in this section runs offline on CAMEL's stub model. No API key is
-needed and nothing is charged.
+Everything in this section runs on CAMEL's offline stub model. No API key is
+needed, nothing is charged, and no model provider is contacted: the test
+suites blank every provider key before they start, so a key in your shell or
+in a `.env` file is never used by them. Only the setup step needs the
+internet, to download the packages.
 
 ### 1. Set up
 
-Requires `git` and [`uv`](https://docs.astral.sh/uv/) on PATH. `uv` downloads
-Python 3.10 itself.
+Prerequisites: `git` and [`uv`](https://docs.astral.sh/uv/), both on PATH
+(`git --version` and `uv --version` must each print a version). `uv`
+downloads Python 3.10 itself.
 
 ```bash
 git clone https://github.com/jamelski1/camel.git
@@ -50,15 +54,23 @@ cd camel
 ```powershell
 git clone https://github.com/jamelski1/camel.git
 cd camel
-.\setup.ps1                 # Windows PowerShell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1     # Windows
 ```
+
+Windows PowerShell blocks local scripts by default ("running scripts is
+disabled on this system"); the command above lifts that rule for this one
+run only and changes no setting. In PowerShell 7 (`pwsh`) plain
+`.\setup.ps1` also works.
 
 The script runs five commands: fetch the pinned CAMEL submodule
 (`git submodule update --init --depth 1 camel`), install Python 3.10, create
 `.venv`, install CAMEL from the submodule in editable mode, and install
-Gradio 6.30.0. Without `uv`, use Python 3.10 or 3.11 and
-`pip install -r requirements.txt` in a virtual environment (CAMEL then comes
-from PyPI at the same version, and the submodule is not needed).
+Gradio 6.30.0. Both installs take every package version from
+`constraints.txt`, so a later clone gets the environment the suites were
+verified on. Without `uv`, use Python 3.10 or 3.11 and
+`pip install -r requirements.txt -c constraints.txt` in a virtual
+environment (CAMEL then comes from PyPI at the same version, and the
+submodule is not needed).
 
 The commands below use `.venv/bin/python`. On Windows use
 `.venv\Scripts\python.exe` instead.
@@ -73,36 +85,43 @@ The commands below use `.venv/bin/python`. On Windows use
 `--stub` makes every agent default to CAMEL's offline stub model, which
 replies with canned text. It exercises the whole app (team panel, workflow
 diagram, orchestrator, saved sessions, Evaluation tab, correctness screen)
-without a network call. It is a plumbing test, not a demonstration of model
-quality. Add `--no-browser` to stop the app opening a browser tab, and
+without calling any model provider, and the app sends Gradio no usage
+statistics. It is a plumbing test, not a demonstration of model quality. Add `--no-browser` to stop the app opening a browser tab, and
 `--port N` to use another port.
 
 ### 3. Run the offline tests
 
 ```bash
 .venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 26 checks
-.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 174 checks
-.venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 60 checks
-.venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 82 checks
-.venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 132 checks
+.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 199 checks
+.venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 63 checks
+.venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 83 checks
+.venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 134 checks
 .venv/bin/python demo/test_activity.py       # activity indicator: 51 checks
 .venv/bin/python demo/benchmark_phase2.py    # Phase 2 benchmarks (prints tables, ends with DONE)
 ```
 
 Each suite is a plain Python script: it prints one `[PASS]` or `[FAIL]` line
 per check, ends with `RESULT: all checks passed`, and exits 0 only when every
-check passed. The counts are the `[PASS]` lines of the Phase 3 build (525 in
-all, 0 failed, on 2026-12-12; 454 before the 71 regression checks added for
-the fixes from the pre-submission stress tests and the hosted trial run). The suites use temporary databases and never
-touch `data/sessions.db`. `test_phase2.py` had 19 checks when Phase 2 was
+check passed. The counts are the `[PASS]` lines of the Phase 3 build (556 in
+all, 0 failed, on 2026-12-13; 454 before the 102 regression checks added for
+the fixes from the pre-submission stress tests, the hosted trial run and the
+final code audit). The suites use temporary databases and never
+touch `data/sessions.db`. They blank every provider key variable before
+anything is imported and count tokens locally, so they need no network at
+all, whatever keys the shell or a `.env` file holds. On 2026-12-13 both
+setup scripts were run from a fresh clone, `setup.ps1` on Windows 11 and
+`setup.sh` on Ubuntu 26.04 (WSL 2), and all 556 checks passed on each. `test_phase2.py` had 19 checks when Phase 2 was
 submitted; Phase 3 added five for pause and resume on a live run and two
 for hiding key-shaped text in error messages.
 
 ### 4. Environment variables
 
 None is needed for stub mode or the tests. For a real model, copy
-`.env.example` to `.env` and fill in your own values; `.env` is ignored by
-git and must never be committed.
+`.env.example` to `.env`, uncomment the key line for your provider and put
+your own key on it (every line in the example is commented out, so an
+unedited copy sets nothing); `.env` is ignored by git and must never be
+committed.
 
 | Variable | Used for |
 |---|---|
@@ -111,6 +130,7 @@ git and must never be committed.
 | `OPENAI_API_KEY` | key for OpenAI models |
 | `OPENROUTER_API_KEY` | key for OpenRouter models, free and paid |
 | `GROQ_API_KEY`, `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `ANTHROPIC_API_KEY` | other providers, demo script and notebook only |
+| `OLLAMA_BASE_URL` | address of a local Ollama server (default `http://localhost:11434/v1`); a hosted copy offers Ollama only when this is set |
 | `PLAYGROUND_DB` | path of the saved-session database (default `data/sessions.db`) |
 | `PLAYGROUND_USER`, `PLAYGROUND_PASSWORD` | login for a hosted copy; no login is asked when the password is unset |
 | `PORT` | set by the host; the app then listens on `0.0.0.0:$PORT` |
@@ -119,7 +139,7 @@ git and must never be committed.
 
 | Component | Version | Source |
 |---|---|---|
-| Python | 3.10 (3.10.19 on Windows, 3.10.20 on Linux; the hosted copy uses 3.11.9) | installed by `uv` |
+| Python | 3.10 (`uv` installs the newest 3.10 patch release: 3.10.19 on our Windows machine and 3.10.22 on Linux on 2026-12-13; the hosted copy uses 3.11.9) | installed by `uv` |
 | CAMEL (`camel-ai`) | 0.2.91a7 | `camel/` submodule at upstream commit `797296a`, editable install |
 | Gradio | 6.30.0 | PyPI |
 | python-dotenv | 1.2.4 | installed with CAMEL |
@@ -129,6 +149,9 @@ git and must never be committed.
 
 `requirements.txt` and `requirements-render.txt` pin the same CAMEL and
 Gradio versions for a plain `pip` install and for the hosted copy.
+`constraints.txt` pins every installed package, CAMEL's own dependencies
+included (186 exact versions, with markers for Windows, Linux and macOS);
+`setup.sh` and `setup.ps1` install from it.
 
 ### 6. Phase 3 limitations
 
@@ -141,8 +164,20 @@ Gradio versions for a plain `pip` install and for the hosted copy.
   the done signal. A team ordered so that a later agent writes the result, or
   a follow-up question answered after the run, is graded on that message.
 - A run ends as done only when the lead closes a message with
-  `CAMEL_TASK_DONE` (or puts it alone on a line); mentioning the word inside
-  a sentence does not end the run.
+  `CAMEL_TASK_DONE`, puts it alone on a line, or opens a line with it as a
+  sentence of its own (`CAMEL_TASK_DONE. Thank you!`); angle brackets around
+  it (`<CAMEL_TASK_DONE>`) are accepted. Mentioning the word inside a
+  sentence does not end the run.
+- Leaving a session while it is running (New session, Open selected, or
+  deleting the open session) stops that run: the reply still on its way is
+  discarded, nothing more is saved, and the session stays `in_progress` as
+  it stood, so it can be reopened and continued. There is no separate Stop
+  button; Pause holds a run without leaving it.
+- Ollama models run on the user's own machine. The app always calls the
+  local address (`OLLAMA_BASE_URL`, default `http://localhost:11434/v1`),
+  and a hosted copy does not offer Ollama unless that variable is set.
+- With a real model, CAMEL downloads a tokenizer file the first time it
+  counts tokens. Stub runs and the test suites do not need it.
 - The Evaluation tab covers the newest 200 saved sessions and the sidebar
   lists the 50 most recently updated.
 - The dashboard's numbers describe what a session did. They are not a
@@ -153,6 +188,9 @@ Gradio versions for a plain `pip` install and for the hosted copy.
   credit. The offline suites do not call them.
 - On the hosted copy the saved-session list is shared by all visitors and is
   wiped when the service restarts.
+- The app runs one **Run all turns** at a time across all visitors: a second
+  visitor's run waits until the first one's ends (checked locally with two
+  browsers).
 - A team has at most six agents, and the orchestrator adds at most two
   specialists.
 
@@ -160,8 +198,8 @@ Gradio versions for a plain `pip` install and for the hosted copy.
 
 **Hosted Playground: https://camel-playground.onrender.com** (login name
 `group3`; the password is shared with the team and the course staff). Type any
-task, press Start, and watch two CAMEL agents work on it, or take the
-instruction seat yourself. It runs on Render's free plan, so the first visit
+task, press Start, and watch a team of CAMEL agents (two by default) work on
+it, or take the instruction seat yourself. It runs on Render's free plan, so the first visit
 after a quiet period takes up to a minute to wake.
 
 **Demo video (Phase 1):** https://drive.google.com/file/d/1jsQBaKJzxOgjVpOkQbZcRezwolk6Fwi-/view
@@ -180,7 +218,9 @@ to run it with your own key.
 
 ## Phase 3, Feature 1: visual multi-agent workflow and team configuration
 
-Branch `phase3`, merged to `main`, which the hosted Playground deploys from.
+This is the Phase 3 code on `main`. It was developed on a `phase3` branch of
+the team's private working repository; this public repository has `main`
+only.
 Phases 1 and 2 ran a fixed pair of agents. Feature 1 lets the user define the
 team on screen and see it as a diagram before running it.
 
@@ -307,13 +347,13 @@ no key; its message on the panel says so.
 .venv/bin/python demo/playground.py --stub     # offline: every agent defaults to the stub model
 .venv/bin/python demo/test_phase3.py           # Feature 1 checks, offline, no key
 .venv/bin/python demo/test_orchestrator.py     # orchestrator checks, offline, no key
-.venv/bin/python demo/test_phase2.py           # the Phase 2 suite still passes unchanged
+.venv/bin/python demo/test_phase2.py           # the Phase 2 suite still passes (19 checks at Phase 2, 26 now)
 ```
 
 On Windows use `.venv\Scripts\python.exe` in place of `.venv/bin/python`.
 The sections below describe Phase 2 and Phase 1 as submitted; where they
 mention the provider dropdown, the model box, or the turn-limit slider, the
-`phase3` branch has the team panel instead.
+Phase 3 build has the team panel instead.
 
 ## Phase 3, Feature 2: evaluation and model comparison
 
@@ -761,6 +801,7 @@ How the runtime objects map onto the proposed schema in
 ├── .gitmodules               <- pins upstream CAMEL as a submodule
 ├── requirements.txt          <- plain-pip alternative to setup.sh (CAMEL from PyPI, same version)
 ├── requirements-render.txt   <- dependencies of the hosted Playground
+├── constraints.txt           <- exact version of every installed package; the setup scripts install from it
 ├── render.yaml               <- Render.com blueprint for the hosted Playground
 ├── camel/                    <- upstream CAMEL source (submodule, unmodified)
 ├── demo/
@@ -824,7 +865,8 @@ cd camel
 ./setup.sh
 ```
 
-Manual path (exactly what `setup.sh` does):
+Manual path (what `setup.sh` does; since Phase 3 the script also passes
+`-c constraints.txt` to both installs):
 
 ```bash
 git submodule update --init --depth 1 camel      # fetch upstream CAMEL source
@@ -843,7 +885,8 @@ Without the submodule at all: `pip install -r requirements.txt` installs the
 same CAMEL version from PyPI, plus Gradio and Jupyter for the Playground and
 the notebook.
 
-Windows (PowerShell): run `.\setup.ps1`, or the same commands with the venv
+Windows (PowerShell): run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`
+(plain `.\setup.ps1` in PowerShell 7), or the same commands with the venv
 interpreter at `.venv\Scripts\python.exe` instead of `.venv/bin/python`.
 
 ## Activate the environment
@@ -904,7 +947,7 @@ the table below.
 | `cerebras` | `CEREBRAS_API_KEY` | `gpt-oss-120b` | $5 trial credits that expire after 30 days; no permanent free tier |
 | `openrouter` | `OPENROUTER_API_KEY` | `openrouter/free` (auto-routes to a free model) | free models, 50 requests/day until $10 of credit is bought, then 1,000/day |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` | paid |
-| `ollama` | none (local server) | `llama3.1:8b` | free, runs on your machine; not on Colab |
+| `ollama` | none (local server) | `llama3.1:8b` | free, runs on your machine; not on Colab or the hosted Playground |
 
 In the notebook, if none of this is preset, the imports cell asks: a numbered
 menu of providers, then a model name only for providers without a default,
@@ -1163,8 +1206,9 @@ was used to
 - check the repository for secrets and private references before it was
   published.
 
-Every commit in our private working repository carries a
-`Co-Authored-By: Claude` trailer. All code was run by team members on Linux
+The Phase 1 commits made with Claude Code carry a
+`Co-Authored-By: Claude` trailer (16 commits; the full count is at the end
+of this section). All code was run by team members on Linux
 and Windows; the logs in `docs/demo_output/` and the outputs saved in the
 notebook come from those real runs. The upstream CAMEL framework (the `camel/`
 submodule) is unmodified and was written by its own authors, not by us or by
@@ -1184,7 +1228,17 @@ changes in `demo/playground.py`, `demo/session_store.py` and
 `demo/model_config.py`, the five new offline suites, and this README update)
 was developed with **Claude Code** (model Claude Fable 5.2) in the same
 pair-programming role. Every Phase 3 commit in the private working repository
-carries a `Co-Authored-By: Claude` trailer.
+(every commit since 2026-12-06) carries a `Co-Authored-By: Claude` trailer.
+
+Counted on 2026-12-13, just before the final Phase 3 commit: 42 of the 77
+commits on the private working repository's `main` branch carry that
+trailer, namely the 16 Phase 1 commits of 2026-10-24 and the 26 Phase 3
+commits made from 2026-12-06 to 2026-12-12. Commits made after that count,
+the final one included, carry it too. The 35 without it are the
+repository's initial commit, two uploads made through the GitHub website and
+one notebook saved from Colab (2026-10-24 to 2026-10-27); the 30 Phase 2
+commits of 2026-11-14 and 2026-11-15 (three of them web uploads and one a
+merge); and one Phase 2 feedback fix on 2026-11-28.
 
 ## Phase 1 checklist
 
@@ -1213,4 +1267,4 @@ carries a `Co-Authored-By: Claude` trailer.
 - [x] Feature 2: session evaluation and model comparison dashboard, including the correctness screen
 - [x] Offline verification suites for both features, all passing (counts in Phase 3 quick start)
 - [x] Code merged to `main` in this repository
-- [ ] Phase 3 report and demo video: submitted through Blackboard (not stored in this repo)
+- The Phase 3 report and demo video go to the instructor through Blackboard and are not stored in this repo. The code as submitted is the commit tagged `phase3-final` in the public repository.

@@ -169,13 +169,25 @@ def build_prompt(task: str, known_models, default_model: str) -> str:
     return "\n".join(lines)
 
 
+# What the user reads when the orchestrator's model answers with nothing.
+NO_REPLY = ("The orchestrator's model returned an empty reply, so there was no proposal "
+            "to read. Some free models do this when they are busy or out of room. "
+            "Try again, or use another model.")
+
+
 def chat_agent_ask(model):
     """The live call: a function prompt -> answer text, backed by a CAMEL
-    ChatAgent that holds the orchestrator's instructions."""
+    ChatAgent that holds the orchestrator's instructions. A reply with no
+    message, or with no text in it, is reported in plain words (NO_REPLY)
+    rather than as an index error."""
     def ask(prompt: str) -> str:
         from camel.agents import ChatAgent
         agent = ChatAgent(system_message=ORCHESTRATOR_SYSTEM, model=model)
-        return agent.step(prompt).msgs[0].content
+        msgs = getattr(agent.step(prompt), "msgs", None) or []
+        text = getattr(msgs[0], "content", None) if msgs else None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(NO_REPLY)
+        return text
     return ask
 
 
@@ -344,7 +356,8 @@ def propose_team(task: str, core, known_models, default_model: str = "",
                       else ask(build_prompt(task, known_models, default_model)))
         except Exception as exc:
             proposal.ok = False
-            proposal.note = f"The orchestrator's model call failed: {_one_line(mask_secrets(exc), 160)}"
+            proposal.note = (NO_REPLY if str(exc) == NO_REPLY else
+                             f"The orchestrator's model call failed: {_one_line(mask_secrets(exc), 160)}")
             return proposal
         items, overall, problem = parse_proposals(answer)
         if problem:

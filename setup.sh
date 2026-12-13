@@ -4,6 +4,8 @@
 # Gradio, which the Playground (demo/playground.py) and the offline test
 # suites import.
 # Requires: git, and uv (https://docs.astral.sh/uv/) on PATH.
+# Every package version comes from constraints.txt, so a later clone installs
+# the same environment the suites were verified on.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -16,11 +18,11 @@ uv python install 3.10
 echo "[3/5] Creating virtual environment .venv ..."
 uv venv --python 3.10 .venv
 
-echo "[4/5] Installing CAMEL from source in editable mode..."
-uv pip install --python .venv/bin/python -e ./camel
+echo "[4/5] Installing CAMEL from source in editable mode (versions pinned by constraints.txt)..."
+uv pip install --python .venv/bin/python -e ./camel -c constraints.txt
 
 echo "[5/5] Installing Gradio (Playground UI and test suites)..."
-uv pip install --python .venv/bin/python gradio==6.30.0
+uv pip install --python .venv/bin/python gradio==6.30.0 -c constraints.txt
 
 echo
 echo "Done. Next steps (all offline, no API key needed):"

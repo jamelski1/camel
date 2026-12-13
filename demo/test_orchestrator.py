@@ -33,6 +33,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Offline by construction: no provider key reaches these checks, whether it
+# sits in the shell or in a .env file (CAMEL loads one when it is imported,
+# and a variable that is already set, even to nothing, is not overridden).
+# The names are the key variables of the PLATFORMS table, plus its defaults.
+for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+              "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"):
+    os.environ[_name] = ""
+
 import playground  # noqa: E402
 from model_config import LARGER_MODELS, STUB_MODEL, known_models, model_key  # noqa: E402
 from orchestrator import (MAX_SPECIALISTS, ORCHESTRATOR_SYSTEM, SPECIALTIES,  # noqa: E402
@@ -419,6 +427,42 @@ stub_rows = fns["team_suggest"](FACTUAL, 2, *rows(kept_rows[:2]))
 check("on the stub, the orchestrator's message says a keyword stand-in proposed the team",
       playground.STUB_ORCHESTRATOR_NOTE in str(stub_rows[-1])
       and "keyword stand-in, not from a model" in playground.STUB_ORCHESTRATOR_NOTE)
+
+# --------------------------------------------------------------------------
+print("Audit fixes: an empty reply from the orchestrator's model is reported in plain words")
+import types  # noqa: E402
+
+from camel.agents import ChatAgent  # noqa: E402
+from orchestrator import NO_REPLY  # noqa: E402
+
+stub_backend = playground.make_model(None, None, stub=True)[0]
+real_step = ChatAgent.step
+shown_empty = []
+try:
+    ChatAgent.step = lambda self, prompt, *a, **k: types.SimpleNamespace(
+        terminated=False, msgs=[], info={"termination_reasons": ["length"]})
+    no_message = propose_team(FACTUAL, CORE, KNOWN, STUB_MODEL, chat_agent_ask(stub_backend))
+    ChatAgent.step = lambda self, prompt, *a, **k: types.SimpleNamespace(
+        terminated=False, msgs=[types.SimpleNamespace(content="   ")], info={})
+    blank = propose_team(FACTUAL, CORE, KNOWN, STUB_MODEL, chat_agent_ask(stub_backend))
+    real_make = playground.make_model
+    playground.make_model = lambda platform, model_name, stub=False: (stub_backend, "scripted")
+    try:
+        shown_empty.append(str(long_fns["team_suggest"](FACTUAL, 2, *rows(
+            [dict(a, model="openrouter:openrouter/free") for a in core_rows]))[-1]))
+    finally:
+        playground.make_model = real_make
+finally:
+    ChatAgent.step = real_step
+check("a reply with no message keeps the core team and says why, with no internal error text",
+      not no_message.ok and no_message.team == CORE and no_message.note == NO_REPLY
+      and "index" not in no_message.message() and "empty reply" in no_message.message(),
+      no_message.note)
+check("a reply with only blank text is handled the same way",
+      not blank.ok and blank.team == CORE and blank.note == NO_REPLY)
+check("the Settings panel shows that message, not 'list index out of range'",
+      len(shown_empty) == 1 and NO_REPLY in shown_empty[0] and "index out of range" not in shown_empty[0]
+      and "core team was kept" in shown_empty[0], shown_empty[0][:160] if shown_empty else "")
 
 # --------------------------------------------------------------------------
 print()

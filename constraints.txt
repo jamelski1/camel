@@ -1,0 +1,195 @@
+# Exact versions of every package that setup.sh, setup.ps1 and requirements.txt
+# install, CAMEL's own dependencies included, so that a clone made later gets
+# the environment the suites were verified on (2026-12-13, Python 3.10).
+# The setup scripts pass this file to uv as a constraints file (-c). With
+# plain pip:  pip install -r requirements.txt -c constraints.txt
+# The markers cover Windows, Linux and macOS. Regenerate with:
+#   uv pip compile --universal --python-version 3.10 --no-annotate --no-header requirements.txt
+# and drop the camel-ai line (the setup scripts install CAMEL from the camel/
+# submodule; requirements.txt pins it for the pip path).
+annotated-doc==0.0.6 ; python_full_version < '3.11'
+annotated-doc==0.0.7 ; python_full_version >= '3.11'
+annotated-types==0.8.0
+anyio==4.16.0
+appnope==1.0.0 ; sys_platform == 'darwin'
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+arrow==1.4.0
+astor==0.8.1
+asttokens==3.0.2
+async-lru==2.4.0 ; python_full_version < '3.11'
+async-lru==2.5.0 ; python_full_version >= '3.11'
+attrs==26.1.0
+audioop-lts==0.2.2 ; python_full_version >= '3.13'
+babel==2.19.0
+beautifulsoup4==4.15.0
+bleach==6.4.0 ; python_full_version < '3.11'
+brotli==1.2.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+comm==0.2.3
+cryptography==51.0.1
+debugpy==1.8.22
+decorator==5.3.2
+defusedxml==0.7.1
+distro==1.9.0
+docstring-parser==0.17.0
+exceptiongroup==1.3.2 ; python_full_version < '3.11'
+executing==2.3.0
+fastapi==0.162.5 ; python_full_version < '3.11'
+fastapi==0.168.0 ; python_full_version >= '3.11'
+fastjsonschema==2.22.3
+filelock==4.1.0 ; python_full_version < '3.11'
+filelock==4.5.3 ; python_full_version >= '3.11'
+fqdn==1.6.0
+fsspec==2026.9.0
+google-search-results==2.4.2
+gradio==6.30.0
+gradio-client==2.7.2
+groovy==0.1.2
+h11==0.16.0
+hf-gradio==0.4.1
+hf-xet==1.8.2 ; platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
+httpcore==1.0.9
+httpcore2==2.14.0 ; python_full_version < '3.11' and sys_platform != 'emscripten'
+httpcore2==2.18.1 ; python_full_version >= '3.11' and sys_platform != 'emscripten'
+httpx==0.29.0
+httpx-sse==0.4.3
+httpx2==2.14.0 ; python_full_version < '3.11'
+httpx2==2.18.1 ; python_full_version >= '3.11'
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+huggingface-hub==2.7.0
+idna==3.22
+ipykernel==7.3.0 ; python_full_version < '3.11'
+ipykernel==7.4.0 ; python_full_version >= '3.11'
+ipython==8.39.0 ; python_full_version < '3.11'
+ipython==9.10.1 ; python_full_version == '3.11.*'
+ipython==9.12.0 ; python_full_version >= '3.12'
+ipython-pygments-lexers==1.2.0 ; python_full_version >= '3.11'
+isoduration==20.11.0
+jedi==0.20.2
+jinja2==3.1.6
+jiter==0.18.0 ; python_full_version < '3.11'
+jiter==0.19.0 ; python_full_version >= '3.11'
+json5==0.17.3
+jsonpointer==3.12
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+jupyter-builder==1.3.0 ; python_full_version < '3.11'
+jupyter-builder==1.4.0 ; python_full_version >= '3.11'
+jupyter-client==8.10.0
+jupyter-core==5.9.1
+jupyter-events==0.12.1
+jupyter-lsp==2.3.1
+jupyter-server==2.21.2
+jupyter-server-terminals==0.5.4
+jupyterlab==4.6.7
+jupyterlab-pygments==0.3.0
+jupyterlab-server==2.29.0
+lark==1.3.1
+markdown-it-py==4.3.0
+markupsafe==3.0.4
+matplotlib-inline==0.2.2
+mcp==1.30.0
+mdurl==0.1.2
+mistune==3.4.0
+nbclient==0.11.0
+nbconvert==7.17.2 ; python_full_version < '3.11'
+nbconvert==7.18.0 ; python_full_version >= '3.11'
+nbformat==5.11.1
+nest-asyncio2==1.7.4
+notebook==7.6.3
+notebook-shim==0.2.4
+numpy==2.2.6 ; python_full_version < '3.11'
+numpy==2.4.6 ; python_full_version == '3.11.*'
+numpy==2.5.5 ; python_full_version >= '3.12'
+openai==2.54.0
+opentelemetry-api==1.46.1
+orjson==3.13.0
+overrides==7.7.0 ; python_full_version < '3.12'
+packaging==26.4
+pandas==2.3.3 ; python_full_version < '3.11'
+pandas==3.1.2 ; python_full_version >= '3.11'
+pandocfilters==1.5.1
+parso==0.8.8
+pexpect==4.9.0 ; sys_platform != 'emscripten' and sys_platform != 'win32'
+pillow==12.3.0
+platformdirs==4.12.4 ; python_full_version < '3.11'
+platformdirs==4.14.10 ; python_full_version >= '3.11'
+prometheus-client==0.26.0
+prompt-toolkit==3.0.53
+psutil==5.9.8
+ptyprocess==0.7.0 ; os_name != 'nt' or (sys_platform != 'emscripten' and sys_platform != 'win32')
+pure-eval==0.2.4
+pycparser==3.11 ; python_full_version < '3.11' and implementation_name != 'PyPy'
+pycparser==3.12 ; python_full_version >= '3.11' and implementation_name != 'PyPy'
+pydantic==2.12.0
+pydantic-core==2.41.1
+pydantic-settings==2.15.0 ; python_full_version < '3.11'
+pydantic-settings==2.16.4 ; python_full_version >= '3.11'
+pydub==0.25.1
+pygments==2.21.0
+pyjwt==2.15.1
+python-dateutil==3.0.0 ; python_full_version < '3.11'
+python-dateutil==4.0.0 ; python_full_version >= '3.11'
+python-dotenv==1.2.4
+python-json-logger==4.2.0
+python-multipart==0.0.32 ; python_full_version < '3.11'
+python-multipart==0.0.34 ; python_full_version >= '3.11'
+pytz==2026.6
+pywin32==312 ; sys_platform == 'win32'
+pywinpty==3.1.2 ; os_name == 'nt'
+pyyaml==6.0.4
+pyzmq==27.3.0
+referencing==0.37.0
+regex==2026.9.29 ; python_full_version < '3.11'
+regex==2026.12.10 ; python_full_version >= '3.11'
+requests==2.34.2
+rfc3339-validator==0.1.4
+rfc3986-validator==0.1.1
+rfc3987-syntax==1.1.0
+rich==15.0.0
+rpds-py==0.30.0 ; python_full_version < '3.11'
+rpds-py==2026.9.1 ; python_full_version >= '3.11'
+safehttpx==0.1.7
+semantic-version==2.10.0
+send2trash==2.2.0
+shellingham==1.5.4
+six==1.17.0
+sniffio==1.3.1
+soupsieve==2.10 ; python_full_version < '3.11.5'
+soupsieve==4.1.5 ; python_full_version >= '3.11.5'
+sse-starlette==3.5.1 ; python_full_version < '3.11'
+sse-starlette==3.8.0 ; python_full_version >= '3.11'
+stack-data==0.6.3
+starlette==1.7.0 ; python_full_version < '3.11'
+starlette==1.10.0 ; python_full_version >= '3.11'
+terminado==0.18.1 ; python_full_version < '3.11'
+terminado==0.19.0 ; python_full_version >= '3.11'
+tiktoken==0.12.0
+tinycss2==1.5.1 ; python_full_version < '3.11'
+tomli==2.5.0 ; python_full_version < '3.11'
+tomlkit==0.14.0
+tornado==6.5.10 ; python_full_version < '3.11'
+tornado==6.6.2 ; python_full_version >= '3.11'
+tqdm==4.70.1
+traitlets==5.16.1
+truststore==0.10.5 ; sys_platform != 'emscripten'
+turbohtml==1.17.2 ; python_full_version >= '3.11'
+typer==0.29.1 ; python_full_version < '3.11'
+typer==0.29.3 ; python_full_version >= '3.11'
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+uri-template==1.3.0
+urllib3==2.8.0
+uvicorn==0.54.0 ; python_full_version < '3.11'
+uvicorn==0.56.0 ; python_full_version >= '3.11'
+wcwidth==0.9.6
+webcolors==25.10.0
+webencodings==0.6.1 ; python_full_version < '3.11'
+websocket-client==1.9.2
+websockets==15.0.1
