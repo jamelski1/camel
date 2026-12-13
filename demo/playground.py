@@ -128,8 +128,47 @@ ASSISTANT: <the expert who does the work, 2-4 words>
 USER: <the person who wants it done and gives instructions, 2-4 words>"""
 
 
+EMPTY_REPLY = "The model returned an empty reply."
+
+
+def reply_text(response) -> str:
+    """The text of a model's reply. A reply with no message, or with no
+    text in it (some free models return one when they are overloaded or
+    out of room), is reported in plain words rather than as an index error."""
+    msgs = getattr(response, "msgs", None) or []
+    content = getattr(msgs[0], "content", None) if msgs else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError(EMPTY_REPLY)
+    return content
+
+
+def stop_reason(reasons) -> str:
+    """Why an agent's model stopped, in plain words. `reasons` is what the
+    engine reports (a list such as ['length']); the list itself is never
+    shown."""
+    if isinstance(reasons, (list, tuple, set)):
+        items = [str(r).strip().lower() for r in reasons if r not in (None, "")]
+    else:
+        items = [str(reasons).strip().lower()] if reasons not in (None, "") else []
+    if any("length" in r or "token" in r for r in items):
+        return ("the model reached its length limit before finishing its reply. The transcript "
+                "so far is saved; try fewer turns or agents, or a shorter task")
+    if any("filter" in r for r in items):
+        return ("the provider's content filter withheld the reply. The transcript so far is "
+                "saved; rephrase the task in a new session")
+    if not items:
+        return ("the model returned no reply. The transcript so far is saved; try again in a "
+                "new session, or pick another model")
+    return ("the model ended the conversation (" + ", ".join(r.replace("_", " ") for r in items)
+            + "). The transcript so far is saved")
+
+
 def friendly(exc: Exception) -> str:
     """Turn provider errors into one line of advice a non-developer can act on."""
+    if isinstance(exc, (IndexError, KeyError, AttributeError, TypeError)):
+        # A reply the app could not read (for one, an empty list of
+        # messages): say so, rather than show the internal error text.
+        return "The model returned a reply the app could not read. Try again, or pick another model."
     text = mask_secrets(exc)        # never show a key the provider quoted back
     low = text.lower()
     if "429" in low or "rate limit" in low or "rate_limit" in low or "quota" in low or "too many requests" in low:
@@ -557,7 +596,7 @@ class Playground:
         self.session.inbox[spec.name] = []
         if response.terminated or not response.msgs:
             reasons = (response.info or {}).get("termination_reasons")
-            self.terminated = f"{spec.name} stopped: {reasons}"
+            self.terminated = f"{spec.name} stopped: {stop_reason(reasons)}"
             entries.append(("System", self.terminated))
             return False
         text = response.msgs[0].content
@@ -646,12 +685,12 @@ class Playground:
             if who not in ("System", "Narrator")
         )
         coach = ChatAgent(system_message=GUIDE_SYSTEM, model=self.model)
-        text = coach.step(
+        text = reply_text(coach.step(
             f"Goal: {self.specified_task or self.task_original}\n"
             f"The team, in run order: {', '.join(self.session.names)}. "
             f"The human can step in for {self.session.lead} and instruct the others.\n"
             f"Turns so far: {self.turn}.\n\nMost recent exchanges:\n{recent or '(none yet)'}"
-        ).msgs[0].content
+        ))
         lines = [ln.strip().lstrip("-*0123456789.) ").strip().strip('"') for ln in text.splitlines()]
         lines = [ln for ln in lines if ln][:3]
         while len(lines) < 3:
@@ -804,7 +843,7 @@ class Playground:
         model (the first agent's), holding the given instructions."""
         def ask(prompt: str) -> str:
             agent = ChatAgent(system_message=system, model=self.model)
-            return self._call(lambda: agent.step(prompt)).msgs[0].content
+            return reply_text(self._call(lambda: agent.step(prompt)))
         return ask
 
     def _on_stub(self) -> bool:
@@ -987,7 +1026,7 @@ class Playground:
             f"Turns so far: {self.turn}. Task declared done: {self.done}.\n\n"
             f"Most recent exchanges:\n{recent}"
         )
-        return self.narrator.step(prompt).msgs[0].content
+        return reply_text(self.narrator.step(prompt))
 
     def goal_markdown(self) -> str:
         """The session's goal panel as Markdown: model, original task, the
@@ -1291,6 +1330,10 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
     # One Playground per browser session (gr.State deep-copies the default for
     # each visitor), so people sharing a hosted deployment do not see or steer
     # each other's conversations. Every callback receives it and hands it back.
+    # Progress labels are sent without a fraction. Gradio prints a label and
+    # its percentage joined by a bare "-", which reads as a negative number
+    # ("... -25.0%"), and draws a bar over the output; the label alone says
+    # what is happening, and the activity line carries the rest.
     def _chat(pg):
         """The whole transcript as chat messages, ready for the Chatbot."""
         names = [s.name for s in pg.team]
@@ -1461,6 +1504,15 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         narrator = model_labels.get(agents[0]["model"], agents[0]["model"]) if agents else ""
         return workflow_svg(agents, shown_turns, model_labels, narrator), verdict
 
+    PREFLIGHT_STALE = ("<small>The team changed after this check was run. Press **Check team "
+                       "and model setup** again to check the team as it is now.</small>")
+
+    def stale_preflight(shown):
+        """The preflight text describes the team it was run on. When the
+        team's agents or models change, say the result is out of date
+        rather than leave it looking current."""
+        return PREFLIGHT_STALE if (shown or "").strip() else shown
+
     def on_add(n, *flat):
         agents = read_rows(n, flat)
         if len(agents) >= M:
@@ -1570,7 +1622,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             validate_team(agents, max_turns, choices)
         except TeamConfigError as exc:
             raise gr.Error(f"Cannot start: {literal(exc)}")
-        progress(0, desc="Setting up the session...")
+        progress(None, desc="Setting up the session...")
         pg.busy = activity.SETTING_UP
         yield (pg, gr.update(visible=False), gr.update(visible=True), activity_of(pg),
                [{"role": "user", "content": "**System**\n\nStarting..."}], "", *hidden_cards)
@@ -1611,7 +1663,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             return
         refresh_cards(pg)
         pg.busy = ""
-        progress(1, desc="Ready")
+        progress(None, desc="Ready")
         yield screen(pg, cards_of(pg))
 
     def run(pg, n, progress=gr.Progress()):
@@ -1631,7 +1683,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         burst = []
         for i in range(n):
             pg.busy = f"The team is taking turn {pg.turn + 1}"
-            progress(i / max(n, 1), desc=f"Working on turn {i + 1} of {n}...")
+            progress(None, desc=f"Working on turn {i + 1} of {n}...")
             yield view(pg)
             try:
                 new = pg.run_turns(1)
@@ -1652,14 +1704,19 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             try:
                 pg._record([("Narrator", pg.narrate(burst))])
             except Exception as exc:
-                pg._record([("System", f"Narrator unavailable: {friendly(exc)}")])
+                # The run itself is unaffected: its transcript is already
+                # saved and its correctness report already written.
+                why = ("the model returned no summary this time."
+                       if str(exc) == EMPTY_REPLY else friendly(exc))
+                pg._record([("System", f"Narrator unavailable: {why} "
+                                       "The run and its transcript are saved as usual.")])
             yield view(pg)
         if not (pg.done or pg.terminated):
             pg.busy = activity.SUGGESTING
             yield view(pg)
             refresh_cards(pg)
         pg.busy = ""
-        progress(1, desc="Done")
+        progress(None, desc="Done")
         yield view(pg)
 
     def on_run_all(pg, progress=gr.Progress()):
@@ -1695,7 +1752,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             pg.last_error = str(exc)
             raise gr.Error(str(exc))
         pg.busy = "The team is answering your instruction"
-        progress(0, desc="The team is answering...")
+        progress(None, desc="The team is answering...")
         yield view(pg)
         try:
             pg.instruct(text, show_human=False)
@@ -1709,7 +1766,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         yield view(pg)
         refresh_cards(pg)
         pg.busy = ""
-        progress(1, desc="Done")
+        progress(None, desc="Done")
         yield view(pg)
 
     def make_card_handler(i):
@@ -1950,7 +2007,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         lines, ids = [f"Comparison run **{tag}**."], []
         keep = [gr.update()] * 7
         for index, (letter, config) in enumerate(zip("AB", configs)):
-            progress(index / 2, desc=f"Run {letter} of the comparison is working...")
+            progress(None, desc=f"Run {letter} of the comparison is working...")
             yield ("\n\n".join(lines + [working_line(activity.comparison_run(
                 letter, TEAM_CHOICES[config.team], choices[config.model].label))]), *keep)
             session_id = run_configuration(cmp_task, config, choices, db_path, limit, tag)
@@ -2113,7 +2170,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
 
             # Phase 3, Feature 2: the Evaluation tab. It reads the same saved
             # sessions as the sidebar and changes nothing on the Playground tab.
-            with gr.Tab("Evaluation", id="eval"):
+            with gr.Tab("Evaluation", id="eval") as eval_tab:
                 gr.Markdown(
                     "## Evaluation and model comparison\n"
                     "What the saved sessions did, counted from what each one saved: its "
@@ -2189,36 +2246,44 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             # shows as the problem it is.
             box.change(draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented",
                        trigger_mode="always_last")
+        stale = dict(fn=stale_preflight, inputs=[preflight_out], outputs=[preflight_out],
+                     show_progress="hidden", api_visibility="undocumented")
         add_btn.click(on_add, panel_in, panel_out, api_name="team_add").then(
-            draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented")
+            draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented").then(**stale)
+        for box in model_boxes:
+            box.input(**stale)
         for i, btn in enumerate(remove_btns):
             btn.click(make_remove(i), panel_in, panel_out, api_name=f"team_remove{i + 1}").then(
-                draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented")
+                draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented").then(**stale)
         # A one-off indicator shows in each message slot while its call runs;
         # the handler's own result then replaces it.
         suggest_btn.click(lambda: working_line(activity.ORCHESTRATOR), None, [orchestrator_msg],
                           show_progress="hidden", api_visibility="undocumented").then(
             on_orchestrate, [task] + panel_in, panel_out + [orchestrator_msg],
             api_name="team_suggest").then(
-            draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented")
+            draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented").then(**stale)
 
         # Start reads the panel into team_state first, then runs that team.
         start_inputs = [state, task, team_state, specify, concise, max_turns, agent_mode]
         start_outputs = [state, setup, session, status, chat, session_diagram, c1, c2, c3]
         start_event = start_btn.click(collect, panel_in, [team_state], show_progress="hidden", api_visibility="undocumented").then(
-            on_start, start_inputs, start_outputs, api_name="start")
+            on_start, start_inputs, start_outputs, show_progress_on=[chat], api_name="start")
         task_submit_event = task.submit(collect, panel_in, [team_state], show_progress="hidden", api_visibility="undocumented").then(
-            on_start, start_inputs, start_outputs)   # Enter in the task box also starts
+            on_start, start_inputs, start_outputs, show_progress_on=[chat])   # Enter in the task box also starts
         start_event.then(on_refresh, None, [side_sessions])
         task_submit_event.then(on_refresh, None, [side_sessions])
         for i, btn in enumerate(card_btns):
-            btn.click(make_card_handler(i), [state], view_out, api_name=f"card{i + 1}").then(
+            btn.click(make_card_handler(i), [state], view_out, show_progress_on=[chat],
+                      api_name=f"card{i + 1}").then(
                 on_refresh, None, [side_sessions])
-        autoall_btn.click(on_run_all, [state], view_out, api_name="runall").then(
+        autoall_btn.click(on_run_all, [state], view_out, show_progress_on=[chat],
+                          api_name="runall").then(
             on_refresh, None, [side_sessions])
-        send_btn.click(on_send, [state, text, how], [state, status, chat, text, c1, c2, c3], api_name="send").then(
+        send_btn.click(on_send, [state, text, how], [state, status, chat, text, c1, c2, c3],
+                       show_progress_on=[chat], api_name="send").then(
             on_refresh, None, [side_sessions])
-        text.submit(on_send, [state, text, how], [state, status, chat, text, c1, c2, c3]).then(
+        text.submit(on_send, [state, text, how], [state, status, chat, text, c1, c2, c3],
+                    show_progress_on=[chat]).then(
             on_refresh, None, [side_sessions])
         reset_outputs = [state, setup, session, status, chat, session_diagram, task, c1, c2, c3]
         reset_event = reset_btn.click(on_reset, None, reset_outputs, api_name="reset")
@@ -2269,6 +2334,10 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         cmp_run_btn.click(on_run_compare, [cmp_task] + plan_in, [cmp_status] + eval_out,
                           api_name="compare_run").then(on_refresh, None, [side_sessions])
         ui.load(on_eval_refresh, None, eval_out, api_visibility="undocumented")
+        # Opening the Evaluation tab re-reads the store, so a session started
+        # or deleted on the Playground tab is reflected without a manual refresh.
+        eval_tab.select(on_eval_refresh, [cmp_a, cmp_b], eval_out, show_progress="hidden",
+                        api_visibility="undocumented")
     return ui
 
 

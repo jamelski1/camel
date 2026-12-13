@@ -285,7 +285,8 @@ live.session.agents["Expert Assistant"].step = lambda prompt: types.SimpleNamesp
 stopped_views = [view[1] for view in fns["runall"](live)]
 check("a run stopped by an agent ends on the stopped state with the reason",
       "activity-stopped" in stopped_views[-1]
-      and "The run stopped: Expert Assistant stopped: [&#x27;length&#x27;]." in stopped_views[-1]
+      and "The run stopped: Expert Assistant stopped: the model reached its length limit" in stopped_views[-1]
+      and "[&#x27;length" not in stopped_views[-1] and "['length" not in stopped_views[-1]
       and "activity-working" not in stopped_views[-1] and live.busy == "")
 
 failing = list(fns["start"](Playground(), "Plan a picnic", rows, False, True, "6", False))[-1][0]

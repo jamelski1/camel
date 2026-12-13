@@ -559,12 +559,14 @@ pg.run_turns(1)
 fns["pause"](pg)
 fns["resume"](pg)
 # From here on the third agent returns no message, the way a model that ran out
-# of output tokens does: the engine reports "<agent> stopped: ['length']".
+# of output tokens does: the engine reports the reason ['length'], which the
+# app words plainly.
 pg.session.agents["Mars Fact Checker"].step = lambda prompt: types.SimpleNamespace(
     terminated=False, msgs=[], info={"termination_reasons": ["length"]})
 list(fns["runall"](pg))
+LENGTH_STOP = playground.stop_reason(["length"])
 check("the run ended on the agent's stop, with no completion token",
-      pg.terminated == "Mars Fact Checker stopped: ['length']" and not pg.done
+      pg.terminated == "Mars Fact Checker stopped: " + LENGTH_STOP and not pg.done
       and pg.busy == "", pg.terminated)
 store = SessionStore(db)
 stopped_row = store.get_session(pg.session_id)
@@ -574,7 +576,7 @@ store.close()
 check("the session is saved with the status 'stopped' and its transcript intact",
       stopped_row is not None and stopped_row["status"] == "stopped"
       and stopped_row["messages"] == pg.transcript
-      and ("System", "Mars Fact Checker stopped: ['length']") in stopped_row["messages"]
+      and ("System", "Mars Fact Checker stopped: " + LENGTH_STOP) in stopped_row["messages"]
       and [who for who, _t in stopped_row["messages"]].count(EXPERT) == 2,
       f"{len(stopped_row['messages'])} messages")
 check("the store's listings return it", pg.session_id in listed_ids
@@ -582,7 +584,7 @@ check("the store's listings return it", pg.session_id in listed_ids
 stopped = session_metrics(stopped_row)
 check("evaluation classifies it as stopped for another reason, with the reason",
       stopped.outcome == "stopped" and stopped.outcome_label == "Stopped for another reason"
-      and stopped.outcome_detail == "Mars Fact Checker stopped: ['length']"
+      and stopped.outcome_detail == "Mars Fact Checker stopped: " + LENGTH_STOP
       and not stopped.completed)
 check("the turn the agent stopped in is not counted as a completed turn",
       stopped.turns == 1 and stopped.messages_per_agent

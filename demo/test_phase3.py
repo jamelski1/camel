@@ -889,7 +889,8 @@ halted.session.agents["Expert Assistant"] = types.SimpleNamespace(step=lambda pr
 halted.run_turns(1)
 back = Playground.reopen(halted.session_id, str(db))
 check("a session an agent stopped reopens stopped, with the reason",
-      back.terminated == "Expert Assistant stopped: ['max_tokens']" and back.run_turns(1) == [])
+      back.terminated == "Expert Assistant stopped: " + playground.stop_reason(["max_tokens"])
+      and "['max_tokens']" not in back.terminated and back.run_turns(1) == [])
 errored = fresh(5)
 errored.run_turns(1)
 errored.mark_failed("Error code: 402 - more credits needed")
@@ -1025,6 +1026,152 @@ check("stub suggestion cards are the three built-in cards, with no canned text",
       u4.suggest_next() == ["Summarise what we have so far", "What is the most important next step?",
                             "Give me three concrete options to choose from"]
       and u4.cards == u4.suggest_next() and not any("Lorem" in c for c in u4.cards), str(u4.cards))
+
+# --------------------------------------------------------------------------
+# Regression checks for the findings of the hosted (Render) run.
+# R2: an agent's stop is worded plainly; the engine's list is never shown.
+check("a stop for length is worded plainly, with what was saved and what to try",
+      playground.stop_reason(["length"]) == playground.stop_reason(["max_tokens_exceeded"])
+      == playground.stop_reason("max_tokens")
+      and "length limit" in playground.stop_reason(["length"])
+      and "transcript so far is saved" in playground.stop_reason(["length"])
+      and "fewer turns or agents, or a shorter task" in playground.stop_reason(["length"]))
+check("other stop reasons are worded too, and none shows a list",
+      "content filter" in playground.stop_reason(["content_filter"])
+      and "returned no reply" in playground.stop_reason(None)
+      and "returned no reply" in playground.stop_reason([])
+      and "ended the conversation (tool calls)" in playground.stop_reason(["tool_calls"])
+      and not any("[" in playground.stop_reason(r) or "'" in playground.stop_reason(r).replace("provider's", "")
+                  for r in (["length"], ["content_filter"], None, [], ["tool_calls"], ["a", "b"])))
+r2 = fresh(5)
+r2.session.agents["Expert Assistant"] = types.SimpleNamespace(step=lambda prompt: types.SimpleNamespace(
+    terminated=False, info={"termination_reasons": ["length"]}, msgs=[]))
+r2.run_turns(1)
+_, r2_strip, r2_chat, *_r = fns["pause"](r2)
+r2_page = r2_strip + "\n".join(m["content"] for m in r2_chat)
+check("a run a model stopped for length says so on the strip and in the chat, with no list",
+      r2.terminated.startswith("Expert Assistant stopped: the model reached its length limit")
+      and "length limit" in r2_strip and "['length']" not in r2_page and "&#x27;length" not in r2_page,
+      r2.terminated)
+check("... its transcript is saved with the status 'stopped', and it reopens stopped",
+      saved_row(r2)["status"] == "stopped" and saved_row(r2)["messages"] == r2.transcript
+      and Playground.reopen(r2.session_id, str(db)).terminated == r2.terminated)
+
+# R1: a Narrator that returns nothing, or fails, is reported in plain words.
+def narrated(step):
+    """Run one burst with the Narrator's model call replaced by `step`."""
+    pg = fresh(2)
+    pg.make_checks()
+    pg.narrator = types.SimpleNamespace(step=step)
+    list(fns["runall"](pg))
+    notes = [t for w, t in pg.transcript if w == "System" and t.startswith("Narrator unavailable:")]
+    return pg, notes
+
+
+empty_pg, empty_notes = narrated(lambda prompt: types.SimpleNamespace(msgs=[], terminated=False, info={}))
+check("a Narrator reply with no message is reported without the index error",
+      len(empty_notes) == 1 and "returned no summary this time" in empty_notes[0]
+      and "list index out of range" not in empty_notes[0] and "saved as usual" in empty_notes[0],
+      str(empty_notes))
+check("... and the run is unaffected: it finished, was saved, and its checks were checked",
+      empty_pg.turn == 2 and empty_pg.terminated == "Turn limit reached (2 turns)"
+      and saved_row(empty_pg)["status"] == "stopped"
+      and saved_row(empty_pg)["messages"] == empty_pg.transcript
+      and bool(empty_pg.check_results.get("results")) and empty_pg.busy == "" and empty_pg.last_error == "")
+blank_pg, blank_notes = narrated(lambda prompt: types.SimpleNamespace(
+    msgs=[types.SimpleNamespace(content="   ")], terminated=False, info={}))
+none_pg, none_notes = narrated(lambda prompt: types.SimpleNamespace(
+    msgs=[types.SimpleNamespace(content=None)], terminated=False, info={}))
+check("a blank or missing Narrator text is reported the same way",
+      len(blank_notes) == 1 and "returned no summary this time" in blank_notes[0]
+      and len(none_notes) == 1 and "returned no summary this time" in none_notes[0])
+
+
+def _index_error(prompt):
+    return [][0]
+
+
+def _provider_error(prompt):
+    raise RuntimeError("Error code: 429 - rate limit exceeded for key sk-proj-FAKEFAKE00000000fake")
+
+
+broken_pg, broken_notes = narrated(_index_error)
+check("an internal error while reading the Narrator's reply is not shown raw",
+      len(broken_notes) == 1 and "list index out of range" not in broken_notes[0]
+      and "could not read" in broken_notes[0], str(broken_notes))
+limited_pg, limited_notes = narrated(_provider_error)
+check("a provider failure in the Narrator gives the usual advice, with the key hidden",
+      len(limited_notes) == 1 and "free-tier limit" in limited_notes[0]
+      and "FAKEFAKE" not in limited_notes[0] and saved_row(limited_pg)["status"] == "stopped",
+      str(limited_notes)[:200])
+short_pg, short_notes = narrated(lambda prompt: types.SimpleNamespace(
+    msgs=[types.SimpleNamespace(content="OK")], terminated=False, info={}))
+check("a very short Narrator reply is shown as it is",
+      short_notes == [] and ("Narrator", "OK") in short_pg.transcript)
+check("reply_text() reads a reply's text and refuses an empty one in plain words",
+      playground.reply_text(types.SimpleNamespace(msgs=[types.SimpleNamespace(content="Hello")])) == "Hello"
+      and refused(lambda: playground.reply_text(types.SimpleNamespace(msgs=[]))) == playground.EMPTY_REPLY
+      and refused(lambda: playground.reply_text(None)) == playground.EMPTY_REPLY)
+check("friendly() never shows an index error's text",
+      "list index out of range" not in playground.friendly(IndexError("list index out of range")))
+
+# R3: progress labels carry no fraction (Gradio prints "label -25.0%").
+class _Progress:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, value, desc=None, **_kw):
+        self.calls.append((value, desc))
+
+
+seen = _Progress()
+list(fns["runall"](fresh(3), seen))
+list(fns["send"](fresh(3), "Go on.", "Instruction to the team", seen))
+check("a run and a typed instruction report progress as labels only, never a fraction",
+      len(seen.calls) >= 5 and all(value is None and desc for value, desc in seen.calls),
+      str(seen.calls))
+all_events = list(ui.fns.values() if isinstance(ui.fns, dict) else ui.fns)
+chat_ids = {blk._id for blk in blocks if type(blk).__name__ == "Chatbot"}
+tracked = {getattr(f, "api_name", None): [getattr(c, "_id", c) for c in (getattr(f, "show_progress_on", None) or [])]
+           for f in all_events}
+check("the Start, run, Send and card events draw their progress on the chat, not over the status strip",
+      all(set(tracked.get(name) or []) == chat_ids and chat_ids
+          for name in ("start", "runall", "send", "card1", "card2", "card3")),
+      str({k: tracked.get(k) for k in ("runall", "send", "card1")}))
+
+# R4: opening the Evaluation tab reloads the dashboard.
+tab_events = [f for f in all_events
+              if any(t[1] == "select" and type(ui.blocks.get(t[0])).__name__ in ("Tab", "TabItem")
+                     and getattr(ui.blocks.get(t[0]), "label", "") == "Evaluation"
+                     for t in getattr(f, "targets", []))]
+check("selecting the Evaluation tab runs the dashboard refresh",
+      len(tab_events) == 1 and tab_events[0].fn.__name__ == "on_eval_refresh",
+      str([f.fn.__name__ for f in tab_events]))
+before_rows = tab_events[0].fn()[0]
+r4 = fresh(2)
+after_rows = tab_events[0].fn()[0]
+_s = _Store(str(db)); _s.delete_session(r4.session_id); _s.close()
+gone_rows = tab_events[0].fn()[0]
+check("... which shows a session created since, and drops one deleted since",
+      f"#{r4.session_id}<" in str(after_rows) and f"#{r4.session_id}<" not in str(before_rows)
+      and f"#{r4.session_id}<" not in str(gone_rows))
+
+# R5: a preflight result is marked out of date when the team changes.
+stale_events = [f for f in all_events if getattr(f.fn, "__name__", "") == "stale_preflight"]
+stale_fn = stale_events[0].fn if stale_events else None
+check("a shown preflight result is replaced by an out-of-date note; an empty one stays empty",
+      stale_fn is not None and "team changed after this check" in stale_fn("**Offline stub** ... Ready to start.")
+      and "Ready to start" not in stale_fn("**Offline stub** ... Ready to start.")
+      and stale_fn("") == "" and stale_fn(None) is None)
+model_box_ids = {blk._id for blk in blocks if str(getattr(blk, "label", "")) == "Model"
+                 and type(blk).__name__ == "Dropdown"}
+stale_model_targets = {t[0] for f in stale_events for t in getattr(f, "targets", []) if t[1] == "input"}
+chained = {getattr(ui.fns[f.trigger_after] if isinstance(ui.fns, dict) else None, "fn", None)
+           for f in stale_events if getattr(f, "trigger_after", None) is not None}
+check("the note is raised after Add, Remove and Suggest, and when any agent's model is changed",
+      len(model_box_ids) == MAX_AGENTS and model_box_ids <= stale_model_targets
+      and len([f for f in stale_events if getattr(f, "trigger_after", None) is not None]) == MAX_AGENTS + 2,
+      f"{len(stale_events)} events")
 
 # --------------------------------------------------------------------------
 print()

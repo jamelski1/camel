@@ -81,7 +81,7 @@ quality. Add `--no-browser` to stop the app opening a browser tab, and
 
 ```bash
 .venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 26 checks
-.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 156 checks
+.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 174 checks
 .venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 60 checks
 .venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 82 checks
 .venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 132 checks
@@ -91,9 +91,9 @@ quality. Add `--no-browser` to stop the app opening a browser tab, and
 
 Each suite is a plain Python script: it prints one `[PASS]` or `[FAIL]` line
 per check, ends with `RESULT: all checks passed`, and exits 0 only when every
-check passed. The counts are the `[PASS]` lines of the Phase 3 build (507 in
-all, 0 failed, on 2026-12-12; 454 before the 53 regression checks added for
-the fixes from the pre-submission stress tests). The suites use temporary databases and never
+check passed. The counts are the `[PASS]` lines of the Phase 3 build (525 in
+all, 0 failed, on 2026-12-12; 454 before the 71 regression checks added for
+the fixes from the pre-submission stress tests and the hosted trial run). The suites use temporary databases and never
 touch `data/sessions.db`. `test_phase2.py` had 19 checks when Phase 2 was
 submitted; Phase 3 added five for pause and resume on a live run and two
 for hiding key-shaped text in error messages.
