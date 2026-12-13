@@ -93,7 +93,7 @@ statistics. It is a plumbing test, not a demonstration of model quality. Add `--
 
 ```bash
 .venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 26 checks
-.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 199 checks
+.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 211 checks
 .venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 63 checks
 .venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 83 checks
 .venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 134 checks
@@ -103,15 +103,16 @@ statistics. It is a plumbing test, not a demonstration of model quality. Add `--
 
 Each suite is a plain Python script: it prints one `[PASS]` or `[FAIL]` line
 per check, ends with `RESULT: all checks passed`, and exits 0 only when every
-check passed. The counts are the `[PASS]` lines of the Phase 3 build (556 in
-all, 0 failed, on 2026-12-13; 454 before the 102 regression checks added for
-the fixes from the pre-submission stress tests, the hosted trial run and the
-final code audit). The suites use temporary databases and never
+check passed. The counts are the `[PASS]` lines of the Phase 3 build (568 in
+all, 0 failed, on 2026-12-13; 454 before the 114 checks added for the fixes
+from the pre-submission stress tests, the hosted trial run and the final
+code audit, and for the console model chooser the suites had not
+exercised). The suites use temporary databases and never
 touch `data/sessions.db`. They blank every provider key variable before
 anything is imported and count tokens locally, so they need no network at
 all, whatever keys the shell or a `.env` file holds. On 2026-12-13 both
 setup scripts were run from a fresh clone, `setup.ps1` on Windows 11 and
-`setup.sh` on Ubuntu 26.04 (WSL 2), and all 556 checks passed on each. `test_phase2.py` had 19 checks when Phase 2 was
+`setup.sh` on Ubuntu 26.04 (WSL 2), and all 568 checks passed on each. `test_phase2.py` had 19 checks when Phase 2 was
 submitted; Phase 3 added five for pause and resume on a live run and two
 for hiding key-shaped text in error messages.
 
@@ -171,8 +172,10 @@ included (186 exact versions, with markers for Windows, Linux and macOS);
 - Leaving a session while it is running (New session, Open selected, or
   deleting the open session) stops that run: the reply still on its way is
   discarded, nothing more is saved, and the session stays `in_progress` as
-  it stood, so it can be reopened and continued. There is no separate Stop
-  button; Pause holds a run without leaving it.
+  it stood, so it can be reopened and continued. A model call already in
+  flight cannot be interrupted, so the next Start or Run all begins once
+  that call has returned. There is no separate Stop button; Pause holds a
+  run without leaving it.
 - Ollama models run on the user's own machine. The app always calls the
   local address (`OLLAMA_BASE_URL`, default `http://localhost:11434/v1`),
   and a hosted copy does not offer Ollama unless that variable is set.

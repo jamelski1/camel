@@ -1382,6 +1382,125 @@ check("... and it cannot be built there at all, so no prompt can go anywhere els
       refused == model_config.LOCAL_ON_HOST, refused)
 
 # --------------------------------------------------------------------------
+print("Audit fixes: the console model chooser, the environment check and the demo script")
+import builtins  # noqa: E402
+import contextlib  # noqa: E402
+import getpass as _getpass  # noqa: E402
+import io  # noqa: E402
+
+FAKE_KEY = "sk-or-v1-FAKEFAKE-typed-at-the-hidden-prompt"
+KEY_VARS = [var for var, _default in PLATFORMS.values() if var] + ["MISTRAL_API_KEY", "MODEL_PLATFORM", "MODEL_NAME"]
+
+
+def chooser(*args, answers=(), secret="", make=None, env=None, **kwargs):
+    """Run playground.choose_model with scripted console answers. `make` stands in
+    for make_model when the check is about the chooser's own logic. Returns what
+    came back (or the exception), everything printed, the prompts shown, and what
+    make_model was asked to build (with the key it would have found)."""
+    todo, prompts, built = list(answers), [], []
+    real_input, real_getpass, real_make = builtins.input, _getpass.getpass, playground.make_model
+
+    def scripted_input(prompt=""):
+        prompts.append(prompt)
+        return todo.pop(0)
+
+    def scripted_getpass(prompt=""):
+        prompts.append(prompt)
+        return secret
+
+    def recording_make(platform, model_name, stub=False):
+        key_var = PLATFORMS.get(platform, (f"{(platform or '').upper()}_API_KEY", None))[0]
+        built.append((platform, model_name, stub, os.environ.get(key_var, "") if key_var else None))
+        return make(platform, model_name, stub)
+
+    builtins.input, _getpass.getpass = scripted_input, scripted_getpass
+    if make is not None:
+        playground.make_model = recording_make
+    os.environ.update(env or {})
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed):
+            try:
+                result = playground.choose_model(*args, **kwargs)
+            except Exception as exc:
+                result = exc
+    finally:
+        builtins.input, _getpass.getpass, playground.make_model = real_input, real_getpass, real_make
+        for name in KEY_VARS:                 # as at the top of this file: no key outlives a check
+            os.environ[name] = ""
+    return result, printed.getvalue(), prompts, built
+
+
+built_ok = lambda platform, model_name, stub: ("MODEL", f"{model_name} via {platform}")  # noqa: E731
+names = list(PLATFORMS)
+
+result, printed, prompts, built = chooser(stub=True)
+check("the chooser's stub switch returns the offline stub and asks nothing",
+      "STUB MODEL" in result[1] and prompts == [] and printed == "")
+missing, _printed, prompts, _built = chooser(interactive=False)
+from_env, *_ = chooser(interactive=False, env={"MODEL_PLATFORM": "groq"})
+from_arg, *_ = chooser("openrouter", interactive=False, env={"MODEL_PLATFORM": "groq"})
+check("without a console it never asks: the default is openai, and a missing key is named",
+      isinstance(missing, ValueError) and "OPENAI_API_KEY is not set" in str(missing) and prompts == [])
+check("MODEL_PLATFORM picks the provider, and an argument overrides it",
+      isinstance(from_env, ValueError) and "GROQ_API_KEY is not set" in str(from_env)
+      and isinstance(from_arg, ValueError) and "OPENROUTER_API_KEY is not set" in str(from_arg))
+
+fourth = names[3]
+result, printed, prompts, built = chooser(answers=["4"], secret=FAKE_KEY, make=built_ok)
+check("at a console it lists every provider and takes the choice by number",
+      all(name in printed for name in names) and built[0][:3] == (fourth, PLATFORMS[fourth][1], False)
+      and result == ("MODEL", f"{PLATFORMS[fourth][1]} via {fourth}"), str(built[0][:3]))
+check("the key is asked for at a hidden prompt, used for the build, and never printed",
+      built[0][3] == FAKE_KEY and any("(hidden)" in p and PLATFORMS[fourth][0] in p for p in prompts)
+      and FAKE_KEY not in printed and not any(FAKE_KEY in p for p in prompts)
+      and os.environ.get(PLATFORMS[fourth][0]) == "")
+result, printed, prompts, built = chooser(answers=["nope", "0", "OpenRouter"], secret=FAKE_KEY, make=built_ok)
+check("an unknown provider is asked again, and a name works as well as a number",
+      printed.count("is not a known platform, try again.") == 2 and built[0][0] == "openrouter")
+result, printed, prompts, built = chooser(answers=["x", "y", "z"], secret=FAKE_KEY, make=built_ok)
+check("after three unknown answers it falls back to openai and says so",
+      "Falling back to openai." in printed and built[0][:2] == ("openai", PLATFORMS["openai"][1]))
+result, printed, prompts, built = chooser("mistral", answers=["mistral-small-latest"], secret=FAKE_KEY, make=built_ok)
+check("a provider with no default model asks for the model name",
+      "Model name on mistral: " in prompts and built[0][:2] == ("mistral", "mistral-small-latest")
+      and built[0][3] == FAKE_KEY)
+result, printed, prompts, built = chooser("ollama", make=built_ok)
+check("a local provider is not asked for a key",
+      built[0][:2] == ("ollama", PLATFORMS["ollama"][1]) and built[0][3] is None
+      and not any("hidden" in p for p in prompts))
+
+
+def needs_sdk(platform, model_name, stub):
+    raise ImportError("No module named 'mistralai'")
+
+
+result, *_ = chooser("mistral", "mistral-small-latest", secret=FAKE_KEY, make=needs_sdk)
+check("a backend whose own package is missing is reported with what to install",
+      isinstance(result, ImportError) and "'mistral' backend needs an extra package" in str(result)
+      and "mistralai" in str(result))
+
+report = io.StringIO()
+with contextlib.redirect_stdout(report):
+    env_code = check_env.main()
+check("check_env runs to the end with no key: package ready, real-model demos blocked",
+      env_code == 0 and "CAMEL version" in report.getvalue() and "CAMEL commit" in report.getvalue()
+      and "OPENAI_API_KEY: NOT SET" in report.getvalue() and "BLOCKED" in report.getvalue(),
+      f"exit code {env_code}")
+import role_playing_demo  # noqa: E402
+
+real_argv, demo_out = sys.argv, io.StringIO()
+sys.argv = ["role_playing_demo.py", "--stub", "--turns", "1"]
+try:
+    with contextlib.redirect_stdout(demo_out):
+        role_playing_demo.main()
+finally:
+    sys.argv = real_argv
+check("the demo script's stub run takes one turn and says it finished",
+      "Finished after 1 turn(s)." in demo_out.getvalue()
+      and demo_out.getvalue().count("[turn 1]") == 2 and "[turn 2]" not in demo_out.getvalue())
+
+# --------------------------------------------------------------------------
 print()
 if FAILURES:
     print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")
