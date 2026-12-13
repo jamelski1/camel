@@ -938,6 +938,95 @@ check("ordinary error text is shown unchanged",
       playground.friendly(RuntimeError("The task-list desk-top is empty")) == "The task-list desk-top is empty")
 
 # --------------------------------------------------------------------------
+# Regression checks for the findings of the browser UI stress test.
+# U1: HTML-like names and task text are shown as typed, not rendered.
+lit = playground.literal
+check("literal() makes the '<' of a tag an entity and leaves other text alone",
+      lit("<script>alert(1)</script>") == "&lt;script>alert(1)&lt;/script>"
+      and lit("<img src=x onerror=alert(2)>") == "&lt;img src=x onerror=alert(2)>"
+      and lit("a < b, 3 <5, **bold**, O'Brien \"Q\" & co") == "a < b, 3 <5, **bold**, O'Brien \"Q\" & co")
+check("literal() leaves code spans and fenced code as written",
+      lit("use `<b>` here") == "use `<b>` here"
+      and lit("```\n<div>x</div>\n```") == "```\n<div>x</div>\n```"
+      and lit("`<i>` then <i>") == "`<i>` then &lt;i>")
+TAGGY = [dict(name="<script>alert(1)</script>", role="Lead the work.", model=STUB_MODEL),
+         dict(name="<img src=x onerror=alert(2)>", role="Do the work.", model=STUB_MODEL),
+         dict(name="O'Brien <b>bold</b>", role="Check the work.", model=STUB_MODEL)]
+ready_taggy = fns["draw"](3, *rows(TAGGY), "5")[1]
+check("the Team ready line shows HTML-like agent names as text",
+      "Team ready" in ready_taggy and "&lt;script>alert(1)&lt;/script>" in ready_taggy
+      and "&lt;img src=x" in ready_taggy and "&lt;b>bold&lt;/b>" in ready_taggy
+      and "<script" not in ready_taggy and "<img" not in ready_taggy and "<b>" not in ready_taggy,
+      ready_taggy)
+dup_taggy = fns["draw"](2, *rows([TAGGY[2], TAGGY[2]]), "5")[1]
+check("... and so does the line naming a problem with such a name",
+      "Fix before starting" in dup_taggy and "&lt;b>bold&lt;/b>" in dup_taggy and "<b>bold" not in dup_taggy,
+      dup_taggy)
+start_dup = refused(lambda: list(fns["start"](Playground(db_path=str(db)), "Describe Mars.",
+                                              [TAGGY[1], TAGGY[1]], False, True, "2", False)))
+check("... and the Start refusal for such a team",
+      "Cannot start" in start_dup and "&lt;img src=x" in start_dup and "<img" not in start_dup, start_dup)
+tag_pg = Playground(db_path=str(db))
+tag_pg.start("Summarise <script>alert(1)</script> and <img src=x onerror=alert(2)> briefly.",
+             team=TAGGY, max_turns=2, specify=False, known=KNOWN)
+tag_pg.run_turns(1)
+_, tag_strip, tag_chat, *_rest = fns["pause"](tag_pg)
+check("the status strip shows an HTML-like goal and agent names as text",
+      "Summarise &lt;script>alert(1)&lt;/script> and &lt;img src=x" in tag_strip
+      and "**&lt;script>alert(1)&lt;/script>**" in tag_strip and "&lt;b>bold&lt;/b>" in tag_strip
+      and "<script" not in tag_strip and "<img" not in tag_strip and "<b>bold" not in tag_strip,
+      tag_strip[:400])
+tag_chat_text = "\n".join(m["content"] for m in tag_chat)
+check("the chat shows HTML-like speaker names and message text as text",
+      "**&lt;script>alert(1)&lt;/script>**" in tag_chat_text and "**&lt;img src=x onerror=alert(2)>**" in tag_chat_text
+      and "<script" not in tag_chat_text and "<img" not in tag_chat_text and "<b>bold" not in tag_chat_text)
+check("... while the stored transcript and team keep the names exactly as typed",
+      tag_pg.team[0].name == "<script>alert(1)</script>"
+      and any(w == "<img src=x onerror=alert(2)>" for w, _t in tag_pg.transcript))
+check("the session's workflow diagram still escapes such names once, not twice",
+      "&amp;lt;" not in fns["draw"](3, *rows(TAGGY), "5")[0]
+      and "&lt;script&gt;" in fns["draw"](3, *rows(TAGGY), "5")[0])
+
+# U2: clearing a field redraws the verdict (the redraw also listens for change).
+cleared = fns["draw"](2, *rows([dict(PAIR[0], name=""), PAIR[1]]), "5")
+check("a cleared agent name is named as the problem by the redraw",
+      "Fix before starting" in cleared[1] and "has no name" in cleared[1], cleared[1])
+draw_events = [f for f in (ui.fns.values() if isinstance(ui.fns, dict) else ui.fns)
+               if getattr(f.fn, "__name__", "") == "draw"]
+name_box_ids = {blk._id for blk in blocks if str(getattr(blk, "label", "")) == "Agent 1 name"}
+events_by_kind = {}
+for f in draw_events:
+    for target in getattr(f, "targets", []):
+        if target[0] in name_box_ids:
+            events_by_kind[target[1]] = True
+check("the redraw runs on a name box's input and on its change, so emptying it redraws",
+      events_by_kind.get("input") and events_by_kind.get("change"), str(sorted(events_by_kind)))
+
+# U3: a refusal is not a failed step.
+u3 = fresh(5)
+u3.set_paused(True)
+refused(lambda: list(fns["send"](u3, "Go on.", "Instruction to the team")))
+check("a Send refused while paused does not mark the last step as failed",
+      u3.last_error == "" and u3.paused)
+check("... and the activity line still says paused",
+      "Paused" in str(fns["activity"](u3)) and "Failed" not in str(fns["activity"](u3)), str(fns["activity"](u3))[:200])
+u3.last_error = "left over"
+fns["resume"](u3)
+check("Resume clears any refusal left on the activity line", u3.last_error == "" and not u3.paused)
+u3b = fresh(1)
+u3b.run_turns(1)
+refused(lambda: list(fns["send"](u3b, "More.", "Instruction to the team")))
+check("a Send refused at the turn limit does not mark the last step as failed", u3b.last_error == "")
+
+# U4: on the stub the suggestion cards are the built-in ones.
+u4 = fresh(3)
+u4.run_turns(1)
+check("stub suggestion cards are the three built-in cards, with no canned text",
+      u4.suggest_next() == ["Summarise what we have so far", "What is the most important next step?",
+                            "Give me three concrete options to choose from"]
+      and u4.cards == u4.suggest_next() and not any("Lorem" in c for c in u4.cards), str(u4.cards))
+
+# --------------------------------------------------------------------------
 print()
 if FAILURES:
     print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")

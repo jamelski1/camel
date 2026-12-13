@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -633,6 +634,13 @@ class Playground:
         A coaching agent proposes them from the goal and the latest exchanges."""
         if self.session is None:
             raise ValueError("Press Start first.")
+        fallbacks = ["Summarise what we have so far", "What is the most important next step?",
+                     "Give me three concrete options to choose from"]
+        if self._on_stub():
+            # The offline stub has no suggestions to make, only canned text:
+            # offer the built-in cards rather than a card of that text.
+            self.cards = list(fallbacks)
+            return self.cards
         recent = "\n\n".join(
             f"{who}: {text}" for who, text in self.transcript[-4:]
             if who not in ("System", "Narrator")
@@ -646,8 +654,6 @@ class Playground:
         ).msgs[0].content
         lines = [ln.strip().lstrip("-*0123456789.) ").strip().strip('"') for ln in text.splitlines()]
         lines = [ln for ln in lines if ln][:3]
-        fallbacks = ["Summarise what we have so far", "What is the most important next step?",
-                     "Give me three concrete options to choose from"]
         while len(lines) < 3:
             lines.append(fallbacks[len(lines)])
         self.cards = lines
@@ -1214,6 +1220,23 @@ PAGE_CSS = (
 )
 
 
+# Text typed by a person or written by a model is shown through Markdown
+# components, which would treat an HTML tag in it as markup: the tag would
+# vanish from the page (or draw an image) instead of being read. literal()
+# keeps such text readable as typed: outside code spans and fenced code,
+# the "<" that opens a tag is written as an entity. Everything else, the
+# Markdown included, is left alone.
+_CODE_PARTS = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
+_TAG_OPEN = re.compile(r"<(?=[A-Za-z/!?])")
+
+
+def literal(text) -> str:
+    """`text` with HTML tags made visible as text rather than rendered."""
+    parts = _CODE_PARTS.split(str(text))
+    return "".join(part if i % 2 else _TAG_OPEN.sub("&lt;", part)
+                   for i, part in enumerate(parts))
+
+
 def to_chat_messages(entries: list[tuple[str, str]], assistant_role: str,
                      right=None) -> list[dict]:
     """Map transcript entries onto a two-sided chat. `right` names the
@@ -1224,7 +1247,8 @@ def to_chat_messages(entries: list[tuple[str, str]], assistant_role: str,
     out = []
     for who, text in entries:
         side = "assistant" if who in right else "user"
-        label = {"Human": "You", "System": "System", "Narrator": "Narrator"}.get(who, who)
+        label = literal({"Human": "You", "System": "System", "Narrator": "Narrator"}.get(who, who))
+        text = literal(text)
         if who == "System" and text.startswith(FAILURE_NOTES):
             text = error_text(text)
         out.append({"role": side, "content": f"**{label}**\n\n{text}"})
@@ -1280,23 +1304,23 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         if pg.done:
             badge = "**Done**: the task was declared complete"
         elif pg.terminated:
-            badge = f"**Stopped**: {pg.terminated}"
+            badge = f"**Stopped**: {literal(pg.terminated)}"
         elif pg.paused:
             badge = "**Paused** by you"
         else:
             badge = "In progress"
-        goal = pg.specified_task or pg.task_original
-        team = " → ".join(f"**{s.name}**" for s in pg.team)
+        goal = literal(pg.specified_task or pg.task_original)
+        team = " → ".join(f"**{literal(s.name)}**" for s in pg.team)
         strip = (
             f"**Goal:** {goal}\n\n"
             f"**Team:** {team} &nbsp;·&nbsp; "
             f"Turn {pg.turn} &nbsp;·&nbsp; {badge} &nbsp;·&nbsp; <small>{pg.mode}</small>"
         )
         if pg.specified_task and pg.specified_task != pg.task_original:
-            strip += f"\n\n**You asked:** {pg.task_original}"
+            strip += f"\n\n**You asked:** {literal(pg.task_original)}"
         phase2 = f"Turn limit: {pg.max_turns}"
         if pg.monitor is not None:
-            phase2 += f" &nbsp;·&nbsp; {pg.monitor.summary_line()}"
+            phase2 += f" &nbsp;·&nbsp; {literal(pg.monitor.summary_line())}"
         if pg.session_id is not None:
             phase2 += f" &nbsp;·&nbsp; Saved session #{pg.session_id}"
         strip += f"\n\n<small>{phase2}</small>"
@@ -1429,10 +1453,10 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             specs, limit = validate_team(agents, turns, choices)
             verdict = (f"**Team ready:** {len(specs)} agent{'s' if len(specs) != 1 else ''}, "
                        f"up to {limit} turns. Run order: "
-                       + " → ".join(s.name for s in specs)
+                       + " → ".join(literal(s.name) for s in specs)
                        + ". <small>Change the team under Settings.</small>")
         except TeamConfigError as exc:
-            verdict = (error_text(f"**Fix before starting:** {exc}")
+            verdict = (error_text(f"**Fix before starting:** {literal(exc)}")
                        + " <small>Open Settings to fix it.</small>")
         narrator = model_labels.get(agents[0]["model"], agents[0]["model"]) if agents else ""
         return workflow_svg(agents, shown_turns, model_labels, narrator), verdict
@@ -1545,7 +1569,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         try:
             validate_team(agents, max_turns, choices)
         except TeamConfigError as exc:
-            raise gr.Error(f"Cannot start: {exc}")
+            raise gr.Error(f"Cannot start: {literal(exc)}")
         progress(0, desc="Setting up the session...")
         pg.busy = activity.SETTING_UP
         yield (pg, gr.update(visible=False), gr.update(visible=True), activity_of(pg),
@@ -1657,9 +1681,14 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             raise gr.Error("This conversation has finished. Press New session to start another.")
         try:
             # Paused, or the turn limit is used up: refused before the
-            # instruction is shown or saved. A session deleted elsewhere
-            # is refused when its first line cannot be saved.
+            # instruction is shown or saved. A refusal is not a failed
+            # step, so the activity line keeps saying paused or stopped.
             pg.require_turn_available()
+        except ValueError as exc:
+            raise gr.Error(str(exc))
+        try:
+            # A session deleted elsewhere is refused when its first line
+            # cannot be saved.
             pg.cards = []
             pg._record([("Human", text.strip())])
         except ValueError as exc:
@@ -1765,14 +1794,14 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             specs, _ = validate_team(read_rows(n, flat), turns, choices)
         except TeamConfigError as exc:
             return ("**Team configuration**\n"
-                    f"- {error_text('Needs attention. ' + str(exc))}\n"
+                    f"- {error_text('Needs attention. ' + literal(exc))}\n"
                     + error_text("**Fix the item above before starting.**"))
         if run_preflight is None:
             return "Model setup checks are unavailable in this copy of the app."
         blocks = []
         for key in dict.fromkeys(s.model for s in specs):
             choice = choices[key]
-            users = ", ".join(s.name for s in specs if s.model == key)
+            users = ", ".join(literal(s.name) for s in specs if s.model == key)
             result = run_preflight(
                 PLATFORMS, choice.platform, choice.model_name, choice.stub,
                 create=lambda p, m: build_model(ModelFactory.create, p, m))
@@ -1849,6 +1878,7 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         if pg.session is None:
             raise gr.Error("Start a task first.")
         pg.set_paused(False)
+        pg.last_error = ""                 # a refusal shown while paused is over
         return view(pg)
 
     # ----- Phase 3, Feature 2: the Evaluation tab -------------------------------
@@ -2154,6 +2184,11 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
         for box in flat + [max_turns]:
             box.input(draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented",
                       trigger_mode="always_last")
+            # Emptying a box does not raise the input event, so the redraw
+            # also listens for the value changing: a cleared name or role
+            # shows as the problem it is.
+            box.change(draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented",
+                       trigger_mode="always_last")
         add_btn.click(on_add, panel_in, panel_out, api_name="team_add").then(
             draw, draw_in, draw_out, show_progress="hidden", api_visibility="undocumented")
         for i, btn in enumerate(remove_btns):
