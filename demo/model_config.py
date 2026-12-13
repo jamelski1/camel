@@ -23,6 +23,7 @@ module puts the checks in one place:
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -39,6 +40,19 @@ ERROR_CLASS = "pg-error"
 def error_text(text: str) -> str:
     """One line of message text (Markdown allowed) marked up as a failure."""
     return f'<span class="{ERROR_CLASS}" style="color:{ERROR_COLOR}">{text}</span>'
+
+
+# Provider and library errors sometimes quote the API key they were given.
+# Anything shaped like a key is hidden before error text is shown or saved.
+_KEY_SHAPES = re.compile(
+    r"\b(sk-|gsk_|csk-|AIza|xai-)[A-Za-z0-9_\-*]{8,}"
+    r"|\b(Bearer\s+)[A-Za-z0-9_\-.]{12,}")
+
+
+def mask_secrets(text) -> str:
+    """`text` with anything shaped like an API key replaced by its prefix
+    and [hidden]. Other text is returned unchanged."""
+    return _KEY_SHAPES.sub(lambda m: (m.group(1) or m.group(2)) + "[hidden]", str(text))
 
 
 def is_error_text(text: str) -> bool:
@@ -300,7 +314,7 @@ def preflight(platforms: dict, platform: str | None, model_name: str | None,
         except Exception as exc:  # construction failed: report, do not raise
             result.checks.append(Check(
                 "Model object", False,
-                f"{guidance_for(classify_error(exc))} Details: {str(exc)[:200]}"))
+                f"{guidance_for(classify_error(exc))} Details: {mask_secrets(exc)[:200]}"))
     return result
 
 

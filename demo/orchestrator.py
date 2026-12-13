@@ -47,7 +47,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from model_config import error_text
+from model_config import error_text, mask_secrets
 from team_config import (MAX_AGENTS, RESERVED_NAMES, AgentSpec, TeamConfigError,
                          validate_team)
 
@@ -344,7 +344,7 @@ def propose_team(task: str, core, known_models, default_model: str = "",
                       else ask(build_prompt(task, known_models, default_model)))
         except Exception as exc:
             proposal.ok = False
-            proposal.note = f"The orchestrator's model call failed: {_one_line(str(exc), 160)}"
+            proposal.note = f"The orchestrator's model call failed: {_one_line(mask_secrets(exc), 160)}"
             return proposal
         items, overall, problem = parse_proposals(answer)
         if problem:
@@ -435,4 +435,4 @@ def propose_team(task: str, core, known_models, default_model: str = "",
     except Exception as exc:   # the orchestrator never raises into the UI
         return TeamProposal(team=list(core), ok=False,
                             note=f"The orchestrator hit an unexpected problem: "
-                                 f"{_one_line(str(exc), 160)}")
+                                 f"{_one_line(mask_secrets(exc), 160)}")

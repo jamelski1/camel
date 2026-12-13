@@ -602,6 +602,32 @@ check("the aggregates count it",
           "Core pair + 1 specialist"].sessions == 1)
 
 # --------------------------------------------------------------------------
+print("Stress-test fixes: the done marker in outcomes, and unique comparison tags")
+from evaluation import outcome_of  # noqa: E402
+
+mention = [("Task Owner", "I will say CAMEL_TASK_DONE once you have delivered. Please begin."),
+           ("Task Owner", "Tell me when you are finished and I will say CAMEL_TASK_DONE."),
+           ("Expert Assistant", "Working on it.")]
+check("a lead that only mentions the done word is not counted as 'Declared done'",
+      outcome_of("in_progress", mention, "Task Owner")[0] == "unfinished")
+check("a closing done marker still is, whatever the saved status says",
+      outcome_of("in_progress", mention + [("Task Owner", "Thanks. CAMEL_TASK_DONE")],
+                 "Task Owner")[0] == "done"
+      and outcome_of("done", mention, "Task Owner")[0] == "done")
+same_second = datetime(2026, 12, 7, 10, 0, 0)
+tags = [comparison_tag(same_second) for _ in range(4)]
+check("comparisons started within the same second get different tags",
+      len(set(tags)) == 4 and tags[0] == "cmp-20261207-100000"
+      and tags[1] == "cmp-20261207-100000-2", str(tags))
+back_to_back = [run_comparison("Say hello", [RunConfig(CORE_TEAM, STUB_MODEL)] * 2, KNOWN, db, 1)[0]
+                for _ in range(3)]
+check("the page says how many sessions the dashboard and the sidebar list cover",
+      any("newest 200 saved sessions" in str(getattr(b, "value", "")) for b in blocks)
+      and any("50 most recently updated" in str(getattr(b, "value", "")) for b in blocks))
+check("three comparisons run back to back are saved under three tags",
+      len(set(back_to_back)) == 3, str(back_to_back))
+
+# --------------------------------------------------------------------------
 print()
 if FAILURES:
     print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")

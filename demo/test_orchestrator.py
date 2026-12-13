@@ -405,6 +405,22 @@ check("the session saves the team that ran and reopens with it",
       and again.max_turns == 3)
 
 # --------------------------------------------------------------------------
+print("Stress-test fixes: key-shaped text in the orchestrator's failure message is hidden")
+
+
+def quotes_key(prompt):
+    raise RuntimeError("Error code: 401 - Incorrect API key provided: sk-or-v1-FAKEFAKE00000000")
+
+
+leaky = propose_team("Write a report on Mars", CORE, KNOWN, STUB_MODEL, quotes_key)
+check("a provider error that quotes an API key is reported with the key hidden",
+      not leaky.ok and "FAKEFAKE" not in leaky.message() and "sk-[hidden]" in leaky.note, leaky.note)
+stub_rows = fns["team_suggest"](FACTUAL, 2, *rows(kept_rows[:2]))
+check("on the stub, the orchestrator's message says a keyword stand-in proposed the team",
+      playground.STUB_ORCHESTRATOR_NOTE in str(stub_rows[-1])
+      and "keyword stand-in, not from a model" in playground.STUB_ORCHESTRATOR_NOTE)
+
+# --------------------------------------------------------------------------
 print()
 if FAILURES:
     print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")

@@ -846,6 +846,10 @@ def check_coverage(check: dict, deliverable: str, judge=None) -> dict:
     return result
 
 
+DONE_TOKEN = "CAMEL_TASK_DONE"          # the same word as team_config.DONE_TOKEN
+_DONE_ONLY_TRIM = " \t\r\n.!*_`\"'"
+
+
 def final_deliverable(transcript, team_names) -> tuple[str, str]:
     """(author, text) of the deliverable under test: the last message of the
     agent that does the work (the second agent in run order, the Expert
@@ -856,7 +860,9 @@ def final_deliverable(transcript, team_names) -> tuple[str, str]:
         return "", ""
     author = names[1] if len(names) > 1 else names[0]
     for who, text in reversed(list(transcript or [])):
-        if who == author and (text or "").strip():
+        # A message that is only the done signal is not a deliverable (a
+        # one-agent team answers, then says the done word on its own).
+        if who == author and (text or "").strip(_DONE_ONLY_TRIM) not in ("", DONE_TOKEN):
             return author, text
     return author, ""
 

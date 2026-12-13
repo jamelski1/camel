@@ -1021,6 +1021,31 @@ check("a comparison run writes no checks in this build",
       and session_metrics(cmp_row).correctness == "")
 
 # --------------------------------------------------------------------------
+print("Stress-test fixes: the done signal is not a deliverable; the default stub run")
+SOLO_ANSWER = "Mars has a diameter of 6,779 km."
+check("a one-agent team's done signal is skipped; its answer is the deliverable",
+      final_deliverable([("Solo", SOLO_ANSWER), ("Solo", "CAMEL_TASK_DONE")], ["Solo"])
+      == ("Solo", SOLO_ANSWER)
+      and final_deliverable([("Solo", SOLO_ANSWER), ("Solo", " **CAMEL_TASK_DONE.** ")], ["Solo"])
+      == ("Solo", SOLO_ANSWER))
+check("an answer that ends with the done word is still the deliverable",
+      final_deliverable([("Solo", "draft"), ("Solo", SOLO_ANSWER + " CAMEL_TASK_DONE")], ["Solo"])
+      == ("Solo", SOLO_ANSWER + " CAMEL_TASK_DONE"))
+check("a team that only ever said the done word has no deliverable",
+      final_deliverable([("Solo", "CAMEL_TASK_DONE")], ["Solo"]) == ("Solo", ""))
+default_steps = list(fns["start"](Playground(), MARS_TASK, ROWS, True, True, "2", True))
+default_run = default_steps[-1][0]
+check("a default stub run (sharpening ticked) keeps the typed task as its goal",
+      default_run.specified_task == "" and default_run.checks["source"] == "task as typed"
+      and "Lorem Ipsum" not in default_steps[-1][3].split("**Team:**")[0]
+      and [c["name"] for c in default_run.checks["checks"]] == [c["name"] for c in mars["checks"]])
+default_passed, default_total = correctness.score(default_run.check_results)
+check("... and its canned replies fail the checks: no pass on Lorem Ipsum",
+      default_total == len(mars["checks"]) and default_passed == 0
+      and "Lorem Ipsum" not in str(fns["correctness_panel"](default_run)).split("Evidence")[0],
+      f"{default_passed}/{default_total}")
+
+# --------------------------------------------------------------------------
 print()
 if FAILURES:
     print(f"RESULT: {len(FAILURES)} check(s) failed: {FAILURES}")

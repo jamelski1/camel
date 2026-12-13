@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 import sys
@@ -79,7 +80,8 @@ except ImportError:  # playground.py copied on its own: Phase 2 features stay of
 # modules are required, not optional.
 try:
     from model_config import (ERROR_CLASS, ERROR_COLOR, STUB_MODEL, build_model,
-                              error_text, known_models, model_key, split_model_key)
+                              error_text, known_models, mask_secrets, model_key,
+                              split_model_key)
     import activity
     import correctness
     from evaluation import (CORE_TEAM, FAILED_NOTE, ORCHESTRATED_TEAM, TEAM_CHOICES,
@@ -87,7 +89,8 @@ try:
                             comparison_tag, html_table, plan_text, same_task,
                             sessions_html)
     from orchestrator import chat_agent_ask, propose_team
-    from team_config import (DONE_TOKEN, MAX_AGENTS, TeamConfigError, default_team,
+    from team_config import (DONE_TOKEN, MAX_AGENTS, TeamConfigError, declares_done,
+                             default_team,
                              opening_prompt, parse_max_turns, team_assignment,
                              team_to_json, validate_team, workflow_svg)
 except ImportError as exc:
@@ -126,7 +129,7 @@ USER: <the person who wants it done and gives instructions, 2-4 words>"""
 
 def friendly(exc: Exception) -> str:
     """Turn provider errors into one line of advice a non-developer can act on."""
-    text = str(exc)
+    text = mask_secrets(exc)        # never show a key the provider quoted back
     low = text.lower()
     if "429" in low or "rate limit" in low or "rate_limit" in low or "quota" in low or "too many requests" in low:
         return ("The model provider's free-tier limit was reached. Wait a minute and try again, or "
@@ -299,6 +302,12 @@ class TeamSession:
         return self.assistant_agent.system_message
 
 
+STUB_ORCHESTRATOR_NOTE = ("Offline stub: this proposal came from the orchestrator's keyword "
+                          "stand-in, not from a model.")
+SESSION_DELETED = ("This session was deleted from the saved sessions, so nothing more "
+                   "can be saved to it. Press New session to start another.")
+
+
 @dataclass
 class Playground:
     """Holds one team session and drives it in bursts."""
@@ -429,7 +438,9 @@ class Playground:
 
         # The task specifier sharpens the task first, and the style rules are
         # added AFTER sharpening; otherwise the specifier would rewrite them away.
-        if specify:
+        # The offline stub cannot sharpen anything (it would replace the task
+        # with its canned text), so on the stub the task is kept as typed.
+        if specify and not self._on_stub():
             specifier = TaskSpecifyAgent(model=self.model, task_type=TaskType.AI_SOCIETY)
             self.specified_task = str(specifier.run(
                 task, meta_dict=dict(assistant_role=self.assistant_role, user_role=self.user_role)
@@ -551,7 +562,7 @@ class Playground:
         text = response.msgs[0].content
         entries.append((spec.name, text))
         self.session.deliver(spec.name, text)
-        if spec.name == self.session.lead and DONE_TOKEN in text:
+        if spec.name == self.session.lead and declares_done(text):
             self.done = True
             entries.append(("System", f"{spec.name} declared the task done."))
             return False
@@ -651,6 +662,7 @@ class Playground:
             raise ValueError("Press Start first.")
         if self.done or self.terminated:
             raise ValueError("This conversation has finished. Press New session to start another.")
+        self.require_turn_available()
         text = (text or "").strip()
         if not text:
             raise ValueError("Pick a suggestion or type an instruction first.")
@@ -664,9 +676,23 @@ class Playground:
         except Exception:
             self._record(new)
             raise
+        if not (self.done or self.terminated) and self.turn >= self.max_turns:
+            # A human-led turn counts toward the limit like any other.
+            self.terminated = f"Turn limit reached ({self.max_turns} turns)"
+            new.append(("System", f"Turn limit reached ({self.max_turns} turns). "
+                                  "Start a new session with a higher max turns to go further."))
         self._check_progress(new)
         self._record(new)
         return new
+
+    def require_turn_available(self) -> None:
+        """Refuse a human-led turn the run controls would refuse: while the
+        run is paused, or once the turn limit is used up."""
+        if self.paused:
+            raise ValueError("This run is paused. Press Resume first.")
+        if self.turn >= self.max_turns:
+            raise ValueError("The turn limit has already been reached. "
+                             "Press New session, or raise the limit there.")
 
     def guide(self, note: str) -> None:
         """A note every agent sees before its next move; shows in the chat now."""
@@ -721,8 +747,19 @@ class Playground:
         if store is None:
             return
         try:
-            for who, text in entries:
-                store.append_message(self.session_id, who, text)
+            try:
+                for who, text in entries:
+                    store.append_message(self.session_id, who, text)
+            except sqlite3.IntegrityError as exc:
+                if "FOREIGN KEY" not in str(exc).upper():
+                    raise
+                # The session's row is gone: it was deleted from the saved
+                # list (in another tab, say). Nothing more can be saved to
+                # it, so take back what was just added and stop the run.
+                if entries:
+                    del self.transcript[-len(entries):]
+                self.terminated = SESSION_DELETED
+                raise ValueError(SESSION_DELETED) from None
             store.update_state(
                 self.session_id, turn=self.turn,
                 status="done" if self.done else
@@ -795,7 +832,7 @@ class Playground:
             self._save_correctness()
         except Exception as exc:
             self.checks = dict(checks=[], dropped=[], source="",
-                               note=f"The checks could not be written: {exc}")
+                               note=f"The checks could not be written: {mask_secrets(exc)}")
         return self.checks
 
     def check_correctness(self) -> dict:
@@ -871,6 +908,22 @@ class Playground:
         pg.done = data["status"] == "done"
         pg.terminated = ""
         pg.transcript = list(data["messages"])
+        # How the run stood when it was saved comes back with it: a stopped
+        # or failed run stays stopped or failed, and a paused one stays paused.
+        system = [text for who, text in pg.transcript if who == "System"]
+        if data["status"] == "error":
+            failed = [t for t in system if t.startswith(FAILED_NOTE)]
+            pg.failed = (failed[-1][len(FAILED_NOTE):].strip() if failed else "") or "unknown error"
+            pg.terminated = f"{FAILED_NOTE} {pg.failed}"
+        elif data["status"] == "stopped":
+            reasons = [t for t in system if t.startswith("Turn limit reached")
+                       or " stopped: " in t]
+            pg.terminated = (reasons[-1].split(". Start a new session")[0] if reasons
+                             else "The run was stopped before it was saved")
+        elif data["status"] != "done":
+            pauses = [t for t in system if t in ("Run paused by the human supervisor.",
+                                                 "Run resumed by the human supervisor.")]
+            pg.paused = bool(pauses) and pauses[-1].startswith("Run paused")
         pg.session_id = session_id
         # A session saved before the correctness screen has neither.
         pg.checks = correctness.record_from_json(data.get("correctness_checks") or "")
@@ -1433,8 +1486,12 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
                         error_text("**Orchestrator:** no proposal could be made, so the "
                                    f"core team was kept. {friendly(exc)}"))
         proposal = propose_team(task, core, usable, key, ask)
+        message = proposal.message()
+        if ask is None:
+            # On the stub no model read the task; say what proposed the team.
+            message += "\n\n<small>" + STUB_ORCHESTRATOR_NOTE + "</small>"
         return (*panel([dict(name=s.name, role=s.role, model=s.model) for s in proposal.team]),
-                proposal.message())
+                message)
 
     def collect(n, *flat):
         """The panel's rows as the team configuration Start will run."""
@@ -1598,8 +1655,16 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             raise gr.Error("Start a task first.")
         if pg.done or pg.terminated:
             raise gr.Error("This conversation has finished. Press New session to start another.")
-        pg.cards = []
-        pg._record([("Human", text.strip())])
+        try:
+            # Paused, or the turn limit is used up: refused before the
+            # instruction is shown or saved. A session deleted elsewhere
+            # is refused when its first line cannot be saved.
+            pg.require_turn_available()
+            pg.cards = []
+            pg._record([("Human", text.strip())])
+        except ValueError as exc:
+            pg.last_error = str(exc)
+            raise gr.Error(str(exc))
         pg.busy = "The team is answering your instruction"
         progress(0, desc="The team is answering...")
         yield view(pg)
@@ -1893,7 +1958,8 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
             new_btn = gr.Button("New session", variant="primary")
             gr.Markdown(
                 "### Saved sessions\n"
-                "Tap a session to select it, then open or delete it."
+                "Tap a session to select it, then open or delete it. "
+                "The list shows the 50 most recently updated."
             )
             side_sessions = gr.Radio(choices=[], label="Saved sessions",
                                      show_label=False)
@@ -2026,7 +2092,8 @@ def build_ui(default_platform: str | None = None, default_model: str | None = No
                     "to judge the results."
                 )
                 eval_refresh = gr.Button("Refresh the dashboard", size="sm")
-                gr.Markdown("### Saved sessions, newest first")
+                gr.Markdown("### Saved sessions, newest first\n"
+                            "<small>The tables on this tab cover the newest 200 saved sessions.</small>")
                 eval_sessions = gr.HTML("")
                 with gr.Row():
                     with gr.Column():

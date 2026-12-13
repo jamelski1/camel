@@ -38,6 +38,24 @@ MAX_AGENTS = 6          # the panel has this many rows; the engine enforces it t
 MAX_TURNS_CEILING = 100  # a typo like 1200 should not start a 1,200-turn run
 DONE_TOKEN = "CAMEL_TASK_DONE"
 
+
+def declares_done(text) -> bool:
+    """Whether a lead's message declares the task done: the done token
+    closes the message as a statement of its own (the whole message, or
+    after the end of a sentence or clause; trailing punctuation and Markdown
+    marks aside), or stands alone on a line. A message that only uses the
+    token inside a sentence ("I will reply CAMEL_TASK_DONE once you deliver",
+    "then I will say CAMEL_TASK_DONE.") does not."""
+    trim = " \t\r\n.!*_`\"')]"
+    text = text if isinstance(text, str) else ""
+    if any(line.strip(trim + "([#>-") == DONE_TOKEN for line in text.splitlines()):
+        return True
+    closing = text.rstrip(trim)
+    if not closing.endswith(DONE_TOKEN):
+        return False
+    before = closing[:-len(DONE_TOKEN)].rstrip(" \t*_`\"'(")
+    return not before or before[-1] in ".!?:;,-\u2013\u2014)]\n"
+
 # Speaker labels the transcript already uses for non-agents.
 RESERVED_NAMES = ("human", "system", "narrator", "human supervisor", "you")
 

@@ -566,6 +566,7 @@ check("the goal phrasing is pinned",
       and team_assignment("Explain why the sky is blue.", 1)
       == "Your assignment: Explain why the sky is blue.")
 sharp = Playground(db_path=str(db))
+sharp._on_stub = lambda: False      # as on a real model: the stub alone skips sharpening
 sharp.start("Explain why the sky is blue", "Expert Assistant", "Task Owner",
             None, None, True, True, max_turns=3)     # sharpening on (stub specifier)
 rulebooks = {name: agent.system_message.content for name, agent in sharp.session.agents.items()}
@@ -780,6 +781,161 @@ check("the app is launched with that script, and still with its CSS and photo fo
       and playground.SIDEBAR_JS.strip() in playground.PAGE_JS)
 check("the app has one sidebar, at the top level, outside both tabs",
       [type(b.parent).__name__ for b in blocks if type(b).__name__ == "Sidebar"] == ["Blocks"])
+
+# --------------------------------------------------------------------------
+print("Stress-test fixes: stub sharpening, done marker, reopen state, limits, deleted sessions")
+import types  # noqa: E402
+
+from session_store import SessionStore as _Store  # noqa: E402
+from team_config import DONE_TOKEN, declares_done  # noqa: E402
+
+PAIR = [dict(name="Task Owner", role="Lead the work.", model=STUB_MODEL),
+        dict(name="Expert Assistant", role="Do the work.", model=STUB_MODEL)]
+
+
+class Scripted:
+    """Stands in for an agent: replies from a list (the last reply repeats)."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+
+    def step(self, prompt):
+        text = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
+        return types.SimpleNamespace(terminated=False, info={},
+                                     msgs=[types.SimpleNamespace(content=text)])
+
+
+def fresh(max_turns=3, specify=False):
+    pg = Playground(db_path=str(db))
+    pg.start("Describe Mars, covering its diameter.", team=PAIR, max_turns=max_turns,
+             specify=specify, known=KNOWN)
+    return pg
+
+
+def saved_row(pg):
+    store = _Store(str(db))
+    try:
+        return store.get_session(pg.session_id)
+    finally:
+        store.close()
+
+
+# G1: the stub cannot sharpen a task, so on the stub the task stays as typed.
+g1 = fresh(specify=True)
+check("on the stub, 'sharpen the task' is skipped and the goal stays the task as typed",
+      g1.specified_task == "" and g1.task_original == "Describe Mars, covering its diameter."
+      and all("Lorem Ipsum" not in a.system_message.content for a in g1.session.agents.values()))
+check("... and the saved row and the progress monitor use the typed task",
+      saved_row(g1)["specified_task"] == "" and "Lorem" not in g1.monitor.task_text)
+
+# G4: only a closing done marker ends a run.
+check("a closing done word, alone or after a sentence, declares done",
+      all(declares_done(t) for t in (DONE_TOKEN, f"Thanks, that is all. {DONE_TOKEN}",
+                                     f"{DONE_TOKEN}.", f"**{DONE_TOKEN}**", f"Good.\n{DONE_TOKEN}\n",
+                                     f"The plan is complete: {DONE_TOKEN}", f"All finished, {DONE_TOKEN}!",
+                                     f"{DONE_TOKEN}\nThank you, team.")))
+check("a message that only mentions the done word does not",
+      not any(declares_done(t) for t in (
+          f"I will reply {DONE_TOKEN} once you have delivered the report. Please begin.",
+          f"Do not say {DONE_TOKEN} yet; there is more to do.",
+          f"Tell me when you are finished and I will say {DONE_TOKEN}.", "All done, thanks!", "", None)))
+g4 = fresh(5)
+g4.session.agents["Task Owner"] = Scripted(
+    f"I will reply {DONE_TOKEN} once you have delivered. Please begin.", f"Good work. {DONE_TOKEN}")
+g4.session.agents["Expert Assistant"] = Scripted("Mars is 6,779 km across.")
+g4.run_turns(1)
+check("a lead that mentions the done word in its instruction does not end the run",
+      not g4.done and g4.turn == 1 and g4.transcript[1][0] == "Expert Assistant")
+g4.run_turns(3)
+check("... and its closing done marker on the next turn does",
+      g4.done and saved_row(g4)["status"] == "done")
+
+# G2: typed instructions respect the turn limit and a pause.
+g2 = fresh(2)
+g2.instruct("First instruction.")
+g2.instruct("Second instruction.")
+check("a human-led turn that uses up the limit stops the run like any other",
+      g2.turn == 2 and g2.terminated == "Turn limit reached (2 turns)"
+      and saved_row(g2)["status"] == "stopped"
+      and sum(1 for w, t in g2.transcript if w == "System" and t.startswith("Turn limit reached")) == 1)
+check("... and a further instruction is refused, leaving the turn count at the limit",
+      "finished" in refused(lambda: g2.instruct("Third instruction.")) and g2.turn == 2)
+g2p = fresh(5)
+g2p.set_paused(True)
+before = list(g2p.transcript)
+check("an instruction typed while the run is paused is refused and nothing is added",
+      "paused" in refused(lambda: g2p.instruct("Go on.")) and g2p.turn == 0
+      and g2p.transcript == before)
+paused_send = refused(lambda: list(fns["send"](g2p, "Go on.", "Instruction to the team")))
+paused_card = (g2p.__setattr__("cards", ["Summarise so far"]),
+               refused(lambda: list(fns["card1"](g2p))))[1]
+check("the Send button and a suggestion card are refused while paused, saving nothing",
+      "Press Resume first" in paused_send and "Press Resume first" in paused_card
+      and g2p.turn == 0 and saved_row(g2p)["messages"] == before, f"{paused_send} / {paused_card}")
+g2p.set_paused(False)
+check("after Resume the same instruction runs", len(g2p.instruct("Go on.")) > 0 and g2p.turn == 1)
+
+# G2: a reopened session comes back as it stood.
+back = Playground.reopen(g2.session_id, str(db))
+check("a session that stopped at its turn limit reopens stopped",
+      back.terminated == "Turn limit reached (2 turns)" and not back.done
+      and back.run_turns(1) == [] and "finished" in refused(lambda: back.instruct("More.")))
+back.guide("A note added after reopening.")
+check("... and adding a note keeps its saved status 'stopped'",
+      saved_row(g2)["status"] == "stopped")
+halted = fresh(5)
+halted.session.agents["Expert Assistant"] = types.SimpleNamespace(step=lambda prompt: types.SimpleNamespace(
+    terminated=True, info={"termination_reasons": ["max_tokens"]}, msgs=[]))
+halted.run_turns(1)
+back = Playground.reopen(halted.session_id, str(db))
+check("a session an agent stopped reopens stopped, with the reason",
+      back.terminated == "Expert Assistant stopped: ['max_tokens']" and back.run_turns(1) == [])
+errored = fresh(5)
+errored.run_turns(1)
+errored.mark_failed("Error code: 402 - more credits needed")
+back = Playground.reopen(errored.session_id, str(db))
+back.guide("A note on the failed run.")
+check("a run that ended in error reopens as failed and a note keeps its status 'error'",
+      back.failed == "Error code: 402 - more credits needed" and back.terminated
+      and back.run_turns(1) == [] and saved_row(errored)["status"] == "error")
+held = fresh(5)
+held.run_turns(1)
+held.set_paused(True)
+back = Playground.reopen(held.session_id, str(db))
+check("a paused session reopens paused and holds until resumed",
+      back.paused and back.run_turns(1) == [] and back.turn == 1)
+back.set_paused(False)
+check("... then runs on after Resume, and a resumed session reopens unpaused",
+      len(back.run_turns(1)) > 0 and not Playground.reopen(held.session_id, str(db)).paused)
+running = fresh(5)
+running.run_turns(1)
+back = Playground.reopen(running.session_id, str(db))
+check("a session still in progress reopens runnable, as before",
+      not back.terminated and not back.paused and not back.done and len(back.run_turns(1)) > 0)
+
+# M1: a session deleted elsewhere says so, and saves nothing more.
+gone = fresh(5)
+gone.run_turns(1)
+kept = list(gone.transcript)
+_s = _Store(str(db)); _s.delete_session(gone.session_id); _s.close()
+message = refused(lambda: list(fns["send"](gone, "Carry on.", "Instruction to the team")))
+check("sending to a session that was deleted in another tab says it was deleted",
+      "This session was deleted" in message and "FOREIGN KEY" not in message, message)
+_c = sqlite3.connect(str(db))
+orphans = _c.execute("SELECT COUNT(*) FROM messages WHERE session_id = ?", (gone.session_id,)).fetchone()[0]
+_c.close()
+check("... the typed instruction is not kept as if it had been sent, and no row is written",
+      gone.transcript == kept and orphans == 0 and saved_row(gone) is None)
+check("... and the run is stopped: further turns and instructions are refused",
+      gone.run_turns(1) == [] and "finished" in refused(lambda: gone.instruct("Again.")))
+
+# M5: key-shaped text in a provider's error is hidden before it is shown.
+shown = playground.friendly(RuntimeError(
+    "Error code: 401 - Incorrect API key provided: sk-proj-FAKEFAKE00000000fake. Check it."))
+check("a provider error that quotes an API key is shown with the key hidden",
+      "FAKEFAKE" not in shown and "sk-[hidden]" in shown and "API key was rejected" in shown, shown)
+check("ordinary error text is shown unchanged",
+      playground.friendly(RuntimeError("The task-list desk-top is empty")) == "The task-list desk-top is empty")
 
 # --------------------------------------------------------------------------
 print()

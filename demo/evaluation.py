@@ -39,7 +39,7 @@ from html import escape
 
 from correctness import results_from_json, score_text
 from model_config import STUB_MODEL, error_text
-from team_config import DONE_TOKEN
+from team_config import declares_done
 
 # ----- outcomes ---------------------------------------------------------------
 # What happened to a session, from its saved status and transcript. The first
@@ -119,7 +119,7 @@ def outcome_of(status: str, messages: list, lead: str = "") -> tuple[str, str]:
     if status == "error":
         failed = [t for t in system if t.startswith(FAILED_NOTE)]
         return "error", (failed[-1][len(FAILED_NOTE):].strip() if failed else "")
-    declared = any(DONE_TOKEN in text for who, text in messages
+    declared = any(declares_done(text) for who, text in messages
                    if who == lead or (not lead and who not in NOT_AGENTS))
     if status == "done" or declared:
         return "done", ""
@@ -390,8 +390,15 @@ class RunConfig:
 
 
 def comparison_tag(now: datetime | None = None) -> str:
-    """The tag both sessions of one comparison run are saved with."""
-    return "cmp-" + (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    """The tag both sessions of one comparison run are saved with. Two
+    comparisons started within the same second get different tags: the
+    second and later ones carry a counter (cmp-20261206-092000-2)."""
+    tag = "cmp-" + (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    count = _TAGS_ISSUED[tag] = _TAGS_ISSUED.get(tag, 0) + 1
+    return tag if count == 1 else f"{tag}-{count}"
+
+
+_TAGS_ISSUED: dict = {}     # tag -> how many times this process has issued it
 
 
 def plan_text(configs: list, known_models: dict, max_turns) -> str:

@@ -80,21 +80,23 @@ quality. Add `--no-browser` to stop the app opening a browser tab, and
 ### 3. Run the offline tests
 
 ```bash
-.venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 24 checks
-.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 117 checks
-.venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 58 checks
-.venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 77 checks
-.venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 127 checks
+.venv/bin/python demo/test_phase2.py         # Phase 2 enhancements: 26 checks
+.venv/bin/python demo/test_phase3.py         # Feature 1, team configuration and workflow: 140 checks
+.venv/bin/python demo/test_orchestrator.py   # Feature 1, orchestrator: 60 checks
+.venv/bin/python demo/test_evaluation.py     # Feature 2, evaluation and comparison dashboard: 82 checks
+.venv/bin/python demo/test_correctness.py    # Feature 2, correctness screen: 132 checks
 .venv/bin/python demo/test_activity.py       # activity indicator: 51 checks
 .venv/bin/python demo/benchmark_phase2.py    # Phase 2 benchmarks (prints tables, ends with DONE)
 ```
 
 Each suite is a plain Python script: it prints one `[PASS]` or `[FAIL]` line
 per check, ends with `RESULT: all checks passed`, and exits 0 only when every
-check passed. The counts are the `[PASS]` lines of the Phase 3 build (454 in
-all, 0 failed, on 2026-12-12). The suites use temporary databases and never
+check passed. The counts are the `[PASS]` lines of the Phase 3 build (491 in
+all, 0 failed, on 2026-12-12; 454 before the 37 regression checks added for
+the fixes from the pre-submission stress test). The suites use temporary databases and never
 touch `data/sessions.db`. `test_phase2.py` had 19 checks when Phase 2 was
-submitted; Phase 3 added five for pause and resume on a live run.
+submitted; Phase 3 added five for pause and resume on a live run and two
+for hiding key-shaped text in error messages.
 
 ### 4. Environment variables
 
@@ -131,7 +133,18 @@ Gradio versions for a plain `pip` install and for the hosted copy.
 ### 6. Phase 3 limitations
 
 - The stub model returns canned text, so stub runs fail the correctness
-  checks and say nothing about model quality.
+  checks and say nothing about model quality. On the stub the "Sharpen the
+  task first" step is skipped (the stub cannot sharpen anything), so the goal
+  and the checks stay the task as typed.
+- The correctness screen grades the last message of the second agent in run
+  order (the only agent of a one-agent team), skipping a message that is only
+  the done signal. A team ordered so that a later agent writes the result, or
+  a follow-up question answered after the run, is graded on that message.
+- A run ends as done only when the lead closes a message with
+  `CAMEL_TASK_DONE` (or puts it alone on a line); mentioning the word inside
+  a sentence does not end the run.
+- The Evaluation tab covers the newest 200 saved sessions and the sidebar
+  lists the 50 most recently updated.
 - The dashboard's numbers describe what a session did. They are not a
   quality score, and tokens, cost and response time are not saved.
 - Correctness checks are written by a model, so a wrong expected value can
@@ -288,7 +301,7 @@ orchestrator's reasons appear above the diagram, including when the answer is
 added silently, nothing starts on its own, and the session saves the team
 that actually ran. With the offline stub model the orchestrator uses a
 documented keyword stand-in instead of a model call, so the flow works with
-no key.
+no key; its message on the panel says so.
 
 ```bash
 .venv/bin/python demo/playground.py --stub     # offline: every agent defaults to the stub model
@@ -427,7 +440,8 @@ model (reference figures when the task names Mars or Venus; the coverage
 checks for the task's listed elements come from the same code path as on a
 real model), so the whole flow can
 be tried with no key. The stub agents reply with canned text, so their runs
-fail the checks.
+fail the checks. Sharpening is skipped on the stub, so the checks are always
+written from the task as typed there.
 
 ```bash
 .venv/bin/python demo/test_correctness.py      # correctness checks, offline, no key
@@ -495,7 +509,7 @@ app.
 
 **Verification as submitted for Phase 2 (all offline, no API key needed).**
 `demo/test_phase2.py` ran 19 end-to-end checks of the three enhancements and
-all passed (the Phase 3 build of that file has 24; see Phase 3 quick start). `demo/benchmark_phase2.py` reports: monitor accuracy on 15
+all passed (the Phase 3 build of that file has 26; see Phase 3 quick start). `demo/benchmark_phase2.py` reports: monitor accuracy on 15
 hand-labelled transcripts (all 11 planted flags caught on the exact labelled
 turn, no false positives; precision, recall and F1 all 1.00 on this small
 suite, which shows the detector implements its stated rules rather than that
@@ -759,7 +773,7 @@ How the runtime objects map onto the proposed schema in
 │   ├── session_store.py      <- Phase 2: SQLite write-through store (sessions, messages, guidance); Phase 3 added columns
 │   ├── progress_monitor.py   <- Phase 2: deterministic repetition / stall / drift / completion checks
 │   ├── model_config.py       <- Phase 2: preflight checks, error classification, retry with backoff; Phase 3 added the model list
-│   ├── test_phase2.py        <- Phase 2: offline verification suite (19 checks as submitted, 24 now)
+│   ├── test_phase2.py        <- Phase 2: offline verification suite (19 checks as submitted, 26 now)
 │   ├── team_config.py        <- Phase 3 Feature 1: team configuration, validation, and the workflow diagram (SVG)
 │   ├── test_phase3.py        <- Phase 3 Feature 1: offline verification suite
 │   ├── orchestrator.py       <- Phase 3 Feature 1: proposes specialist agents to add to the core pair
@@ -1078,7 +1092,7 @@ plumbing test, **not** a demonstration of agent intelligence.
 ### Phase 2 tests and benchmarks (offline, no key needed)
 
 ```bash
-.venv/bin/python demo/test_phase2.py        # end-to-end checks for the three enhancements (19 at Phase 2 submission, 24 now)
+.venv/bin/python demo/test_phase2.py        # end-to-end checks for the three enhancements (19 at Phase 2 submission, 26 now)
 .venv/bin/python demo/benchmark_phase2.py   # monitor accuracy, persistence at scale, error handling
 ```
 

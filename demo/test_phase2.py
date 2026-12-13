@@ -105,6 +105,21 @@ create_fail = preflight(PLATFORMS, "openai", None,
 check("preflight: model construction failure is reported, not raised",
       not create_fail.ok and classify_error(RuntimeError("429")) == "rate_limit")
 
+
+def _quotes_key(platform, model):
+    raise ValueError("Could not build the model with api_key=sk-proj-FAKEFAKE00000000fake")
+
+
+from model_config import mask_secrets  # noqa: E402
+
+leaky = preflight(PLATFORMS, "openai", None,
+                  env={"OPENAI_API_KEY": "sk-proj-FAKEFAKE00000000fake"}, create=_quotes_key)
+check("preflight: a construction error that quotes the API key is shown with the key hidden",
+      not leaky.ok and "FAKEFAKE" not in leaky.render() and "sk-[hidden]" in leaky.render())
+check("mask_secrets hides key-shaped text and leaves ordinary text alone",
+      mask_secrets("key gsk_abcdefgh12345678 and Bearer abcdefgh.ijklmnop") == "key gsk_[hidden] and Bearer [hidden]"
+      and mask_secrets("a task-list desk-top, error code 401") == "a task-list desk-top, error code 401")
+
 print("Enhancement 3b: retry recovers transient failures, fails fast on auth")
 retry_events = []
 
